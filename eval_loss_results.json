@@ -1,0 +1,18 @@
+{
+  "model": "roneneldan/TinyStories-1M",
+  "file": "TinyStories-valid.txt",
+  "stories_used": 21990,
+  "stories_total": 21990,
+  "batch_size": 8,
+  "device": "mps",
+  "per_story": {
+    "loss": 2.266190744050324,
+    "targets": 4584784,
+    "seconds": 233.59353508299682
+  },
+  "fixed_blocks": {
+    "loss": 2.417555070211048,
+    "targets": 4657765,
+    "seconds": 403.88672420894727
+  }
+}
