@@ -42,7 +42,7 @@ jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeou
 python plot_results.py
 ```
 
-**2. MoE walkthrough and overfit test, about 5 minutes on an Apple GPU:**
+**2. MoE walkthrough and overfit test, about 6 minutes on an Apple GPU:**
 
 ```bash
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=1800 moe_dissection.ipynb
