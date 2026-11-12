@@ -1,7 +1,7 @@
 """Metal forward and backward for unscaled, four-channel GPT-Neo attention.
 
-Inputs use the projection layout (batch, time, heads, 4), so the model needs
-no transposes. One threadgroup handles one (batch, head) pair and keeps that
+The input is the packed QKV projection shaped (batch, time, 3, heads, 4), so
+the model runs one projection matmul and needs no transposes. One threadgroup handles one (batch, head) pair and keeps that
 head's keys and values (or queries and output gradients) in threadgroup
 memory. Each thread owns row r and row T - 1 - r, so every thread does about
 the same causal work.
@@ -12,9 +12,11 @@ from functools import lru_cache
 import mlx.core as mx
 
 HEADER = r"""
-// Element (b, t, h) of a (B, T, H, 4) array, viewed as float4. A macro, so
-// it expands where the kernel's T and H template parameters are in scope.
+// Element (b, t, h) of a (B, T, H, 4) array, viewed as float4, and of part
+// p (0 = Q, 1 = K, 2 = V) in the packed (B, T, 3, H, 4) input. Macros, so they
+// expand where the kernel's T and H template parameters are in scope.
 #define AT(b, t, h) (((b) * T + (t)) * H + (h))
+#define QKV(b, t, p, h) ((((b) * T + (t)) * 3 + (p)) * H + (h))
 """
 
 FORWARD = r"""
@@ -25,19 +27,19 @@ FORWARD = r"""
     const uint h = threadgroup_position_in_grid.y % H;
     threadgroup float4 keys[T];
     threadgroup float4 values[T];
-    device const float4* q4 = reinterpret_cast<device const float4*>(q);
-    device const float4* k4 = reinterpret_cast<device const float4*>(k);
-    device const float4* v4 = reinterpret_cast<device const float4*>(v);
+    device const float4* q4 = reinterpret_cast<device const float4*>(qkv);
+    device const float4* k4 = reinterpret_cast<device const float4*>(qkv);
+    device const float4* v4 = reinterpret_cast<device const float4*>(qkv);
     for (uint t = tid; t < T; t += THREADS) {
-        keys[t] = k4[AT(b, t, h)];
-        values[t] = v4[AT(b, t, h)];
+        keys[t] = k4[QKV(b, t, 1, h)];
+        values[t] = v4[QKV(b, t, 2, h)];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint pass = 0; pass < 2; ++pass) {
         if (tid >= (pass == 0 ? (T + 1) / 2 : T / 2)) break;
         const uint i = pass == 0 ? tid : T - 1 - tid;
         const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
-        const float4 qi = q4[AT(b, i, h)];
+        const float4 qi = q4[QKV(b, i, 0, h)];
         float peak = -INFINITY;
         for (uint j = first; j <= i; ++j) peak = max(peak, dot(qi, keys[j]));
         float sum = 0.0f;
@@ -59,11 +61,11 @@ DQ = r"""
     const uint h = threadgroup_position_in_grid.y % H;
     threadgroup float4 keys[T];
     threadgroup float4 values[T];
-    device const float4* k4 = reinterpret_cast<device const float4*>(k);
-    device const float4* v4 = reinterpret_cast<device const float4*>(v);
+    device const float4* k4 = reinterpret_cast<device const float4*>(qkv);
+    device const float4* v4 = reinterpret_cast<device const float4*>(qkv);
     for (uint t = tid; t < T; t += THREADS) {
-        keys[t] = k4[AT(b, t, h)];
-        values[t] = v4[AT(b, t, h)];
+        keys[t] = k4[QKV(b, t, 1, h)];
+        values[t] = v4[QKV(b, t, 2, h)];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint pass = 0; pass < 2; ++pass) {
@@ -71,7 +73,7 @@ DQ = r"""
         const uint i = pass == 0 ? tid : T - 1 - tid;
         const uint row = AT(b, i, h);
         const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
-        const float4 qi = reinterpret_cast<device const float4*>(q)[row];
+        const float4 qi = reinterpret_cast<device const float4*>(qkv)[QKV(b, i, 0, h)];
         const float4 dyi = reinterpret_cast<device const float4*>(dy)[row];
         const float d = dot(dyi, reinterpret_cast<device const float4*>(y)[row]);
         const float norm = lse[row];
@@ -95,11 +97,11 @@ DKV = r"""
     threadgroup float4 grads[T];
     threadgroup float norms[T];
     threadgroup float deltas[T];
-    device const float4* q4 = reinterpret_cast<device const float4*>(q);
+    device const float4* q4 = reinterpret_cast<device const float4*>(qkv);
     device const float4* dy4 = reinterpret_cast<device const float4*>(dy);
     for (uint t = tid; t < T; t += THREADS) {
         const uint row = AT(b, t, h);
-        queries[t] = q4[row];
+        queries[t] = q4[QKV(b, t, 0, h)];
         grads[t] = dy4[row];
         norms[t] = lse[row];
         deltas[t] = delta[row];
@@ -110,8 +112,8 @@ DKV = r"""
         const uint j = pass == 0 ? tid : T - 1 - tid;
         const uint row = AT(b, j, h);
         const uint end = min(uint(T), j + WINDOW);
-        const float4 kj = reinterpret_cast<device const float4*>(k)[row];
-        const float4 vj = reinterpret_cast<device const float4*>(v)[row];
+        const float4 kj = reinterpret_cast<device const float4*>(qkv)[QKV(b, j, 1, h)];
+        const float4 vj = reinterpret_cast<device const float4*>(qkv)[QKV(b, j, 2, h)];
         float4 acc_k = 0.0f;
         float4 acc_v = 0.0f;
         for (uint i = j; i < end; ++i) {
@@ -132,13 +134,13 @@ def _kernel(name, inputs, outputs, source):
                                 source=source, header=HEADER)
 
 
-_forward = _kernel("tiny_attention_fwd", ["q", "k", "v"], ["y", "lse"], FORWARD)
-_backward_q = _kernel("tiny_attention_dq", ["q", "k", "v", "dy", "y", "lse"], ["dq", "delta"], DQ)
-_backward_kv = _kernel("tiny_attention_dkv", ["q", "k", "v", "dy", "lse", "delta"], ["dk", "dv"], DKV)
+_forward = _kernel("tiny_attention_fwd", ["qkv"], ["y", "lse"], FORWARD)
+_backward_q = _kernel("tiny_attention_dq", ["qkv", "dy", "y", "lse"], ["dq", "delta"], DQ)
+_backward_kv = _kernel("tiny_attention_dkv", ["qkv", "dy", "lse", "delta"], ["dk", "dv"], DKV)
 
 
 def _launch(op, inputs, outputs, shape, window):
-    batch, length, heads, _ = shape
+    batch, length, heads, _ = shape  # per-part (B, T, H, 4) shape
     threads = max(32, ((length + 1) // 2 + 31) // 32 * 32)
     return op(inputs=inputs, output_shapes=outputs, output_dtypes=[mx.float32] * len(outputs),
               template=[("T", length), ("H", heads), ("WINDOW", window), ("THREADS", threads)],
@@ -148,28 +150,31 @@ def _launch(op, inputs, outputs, shape, window):
 @lru_cache(maxsize=16)
 def _attention(window):
     @mx.custom_function
-    def run(q, k, v):
-        shape = q.shape
-        return tuple(_launch(_forward, [q, k, v], [shape, shape[:-1]], shape, window))
+    def run(qkv):
+        b, t, _, h, d = qkv.shape
+        shape = (b, t, h, d)
+        return tuple(_launch(_forward, [qkv], [shape, shape[:-1]], shape, window))
 
     @run.vjp
     def vjp(primals, cotangents, outputs):
-        q, k, v = primals
+        qkv = primals  # MLX passes a lone input without a tuple
         dy, _ = cotangents
         y, lse = outputs
-        shape = q.shape
-        dq, delta = _launch(_backward_q, [q, k, v, dy, y, lse], [shape, shape[:-1]], shape, window)
-        dk, dv = _launch(_backward_kv, [q, k, v, dy, lse, delta], [shape, shape], shape, window)
-        return dq, dk, dv
+        b, t, _, h, d = qkv.shape
+        shape = (b, t, h, d)
+        dq, delta = _launch(_backward_q, [qkv, dy, y, lse], [shape, shape[:-1]], shape, window)
+        dk, dv = _launch(_backward_kv, [qkv, dy, lse, delta], [shape, shape], shape, window)
+        return mx.stack([dq, dk, dv], axis=2)
 
     return run
 
 
-def causal_attention(q, k, v, window):
-    """Return attention for contiguous FP32 arrays shaped (batch, time, heads, 4).
+def causal_attention(qkv, window):
+    """Return attention for a packed FP32 QKV array shaped (batch, time, 3, heads, 4).
 
-    Supports up to 512 positions, the limit of the threadgroup buffers.
+    The result is shaped (batch, time, heads, 4). Supports up to 512
+    positions, the limit of the threadgroup buffers.
     """
-    if q.shape[1] > 512:
+    if qkv.shape[1] > 512:
         raise ValueError("Metal attention supports at most 512 positions.")
-    return _attention(window)(q, k, v)[0]
+    return _attention(window)(qkv)[0]

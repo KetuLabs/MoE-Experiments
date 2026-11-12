@@ -159,20 +159,23 @@ def _dispatch_vjp(primals, dy, output):
 
 
 _combine = mx.fast.metal_kernel(
-    name="combine_expert_features", input_names=["y", "weights", "inverse"], output_names=["out"],
-    source=r"""
+    name="combine_expert_features", input_names=["y", "bias", "experts", "weights", "inverse"],
+    output_names=["out"], source=r"""
+    // out = sum over the token's two routes of w * (y_route + b_expert).
     uint idx = thread_position_in_grid.x;
     if (idx >= N * 64) return;
     uint token = idx / 64;
     uint feature = idx % 64;
     uint p = 2 * token;
-    out[idx] = y[inverse[p] * 64 + feature] * weights[p] +
-               y[inverse[p + 1] * 64 + feature] * weights[p + 1];
+    uint r0 = inverse[p];
+    uint r1 = inverse[p + 1];
+    out[idx] = (y[r0 * 64 + feature] + bias[experts[r0] * 64 + feature]) * weights[p] +
+               (y[r1 * 64 + feature] + bias[experts[r1] * 64 + feature]) * weights[p + 1];
     """,
 )
 
 _combine_grad = mx.fast.metal_kernel(
-    name="combine_expert_features_grad", input_names=["y", "weights", "inverse", "dy"],
+    name="combine_expert_features_grad", input_names=["y", "bias", "experts", "weights", "inverse", "dy"],
     output_names=["dy_expert", "dweights"],
     source=r"""
     uint tid = thread_position_in_grid.x;
@@ -184,8 +187,11 @@ _combine_grad = mx.fast.metal_kernel(
     float d1 = dy[offset + 32];
     for (uint slot = 0; slot < 2; ++slot) {
         uint route = token * 2 + slot;
-        uint expert_offset = inverse[route] * 64 + lane;
-        float dweight = simd_sum(d0 * y[expert_offset] + d1 * y[expert_offset + 32]);
+        uint row = inverse[route];
+        uint expert_offset = row * 64 + lane;
+        uint bias_offset = experts[row] * 64 + lane;
+        float dweight = simd_sum(d0 * (y[expert_offset] + bias[bias_offset]) +
+                                 d1 * (y[expert_offset + 32] + bias[bias_offset + 32]));
         dy_expert[expert_offset] = d0 * weights[route];
         dy_expert[expert_offset + 32] = d1 * weights[route];
         if (lane == 0) dweights[route] = dweight;
@@ -193,22 +199,62 @@ _combine_grad = mx.fast.metal_kernel(
     """,
 )
 
+_segment_sum = mx.fast.metal_kernel(
+    name="expert_segment_sum", input_names=["values", "experts"], output_names=["out"],
+    atomic_outputs=True, source=r"""
+    // Rows arrive sorted by expert. Each SIMD group sums R consecutive rows in
+    // registers and adds to an expert's row only when the expert changes.
+    uint tid = thread_position_in_grid.x;
+    uint start = (tid / 32) * R;
+    if (start >= ROWS) return;
+    uint lane = tid % 32;
+    uint end = min(start + R, uint(ROWS));
+    uint current = experts[start];
+    float a = 0.0f;
+    float b = 0.0f;
+    for (uint row = start; row <= end; ++row) {
+        uint ex = row < end ? uint(experts[row]) : 0xffffffffu;
+        if (ex != current) {
+            atomic_fetch_add_explicit(&out[current * 64 + lane], a, memory_order_relaxed);
+            atomic_fetch_add_explicit(&out[current * 64 + lane + 32], b, memory_order_relaxed);
+            a = b = 0.0f;
+            current = ex;
+        }
+        if (row == end) break;
+        a += values[row * 64 + lane];
+        b += values[row * 64 + lane + 32];
+    }
+    """,
+)
+
+
 @mx.custom_function
-def combine(y, weights, inverse):
+def combine(y, bias, experts, weights, inverse):
+    """Weighted sum of each token's two expert rows plus each expert's output bias.
+
+    ``y`` holds the expert-sorted rows, ``experts`` their expert IDs, and
+    ``bias`` is shaped (experts, 64).
+    """
     n = weights.shape[0]
     out, = _combine(
-        inputs=[y, weights, inverse], output_shapes=[(n, 64)], output_dtypes=[y.dtype],
+        inputs=[y, bias, experts, weights, inverse], output_shapes=[(n, 64)], output_dtypes=[y.dtype],
         grid=(n * 64, 1, 1), threadgroup=(256, 1, 1), template=[("N", n)],
     )
     return out
 
 @combine.vjp
 def _combine_vjp(primals, dy, output):
-    y, weights, inverse = primals
+    y, bias, experts, weights, inverse = primals
     n = weights.shape[0]
     dy_expert, dweights = _combine_grad(
-        inputs=[y, weights, inverse, dy], output_shapes=[y.shape, weights.shape],
+        inputs=[y, bias, experts, weights, inverse, dy], output_shapes=[y.shape, weights.shape],
         output_dtypes=[y.dtype, weights.dtype], grid=(n * 32, 1, 1),
         threadgroup=(256, 1, 1), template=[("N", n)],
     )
-    return dy_expert, dweights, mx.zeros_like(inverse)
+    rows, group = y.shape[0], 16
+    dbias, = _segment_sum(
+        inputs=[dy_expert, experts], output_shapes=[bias.shape], output_dtypes=[bias.dtype],
+        grid=((rows + group - 1) // group * 32, 1, 1), threadgroup=(256, 1, 1),
+        template=[("ROWS", rows), ("R", group)], init_value=0,
+    )
+    return dy_expert, dbias, mx.zeros_like(experts), dweights, mx.zeros_like(inverse)

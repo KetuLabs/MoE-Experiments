@@ -34,15 +34,17 @@ class MetalTrainingKernelsTest(unittest.TestCase):
             weights = mx.softmax(mx.take_along_axis(scores, selected, axis=-1), axis=-1)
             cotangent = mx.random.normal(x.shape)
 
-            def reference(x, weights):
-                routed = x[order // 2]
+            bias = mx.random.normal((4, 64))
+
+            def reference(x, weights, bias):
+                routed = x[order // 2] + bias[experts]
                 return (routed[inverse].reshape(*weights.shape, 64) * weights[..., None]).sum(axis=1)
 
-            def custom(x, weights):
-                return combine(dispatch_features(x, order, inverse), weights, inverse)
+            def custom(x, weights, bias):
+                return combine(dispatch_features(x, order, inverse), bias, experts, weights, inverse)
 
-            actual, actual_grads = mx.vjp(custom, (x, weights), (cotangent,))
-            expected, expected_grads = mx.vjp(reference, (x, weights), (cotangent,))
+            actual, actual_grads = mx.vjp(custom, (x, weights, bias), (cotangent,))
+            expected, expected_grads = mx.vjp(reference, (x, weights, bias), (cotangent,))
             for got, want in zip(actual + actual_grads, expected + expected_grads, strict=True):
                 self.assertTrue(mx.allclose(got, want, atol=1e-5, rtol=1e-5).item())
 

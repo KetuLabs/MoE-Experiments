@@ -34,14 +34,15 @@ class Attention(nn.Module):
         batch, length, width = x.shape
         head_dim = width // self.heads
         shape = (batch, length, self.heads, head_dim)
-        q = self.q_proj(x).reshape(shape)
-        k = self.k_proj(x).reshape(shape)
-        v = self.v_proj(x).reshape(shape)
-        if self.metal_attention and head_dim == 4 and q.dtype == mx.float32 and 128 <= length <= 512:
-            # The Metal kernels read the (batch, time, heads, 4) layout directly.
-            y = causal_attention(q, k, v, min(length, self.window or length))
+        if self.metal_attention and head_dim == 4 and x.dtype == mx.float32 and 128 <= length <= 512:
+            # One packed projection; the Metal kernels read its
+            # (batch, time, 3, heads, 4) layout directly.
+            weight = mx.concatenate([self.q_proj.weight, self.k_proj.weight, self.v_proj.weight])
+            qkv = (x @ weight.T).reshape(batch, length, 3, self.heads, head_dim)
+            y = causal_attention(qkv, min(length, self.window or length))
             return self.out_proj(y.reshape(x.shape))
-        q, k, v = (tensor.transpose(0, 2, 1, 3) for tensor in (q, k, v))
+        q, k, v = (proj(x).reshape(shape).transpose(0, 2, 1, 3)
+                   for proj in (self.q_proj, self.k_proj, self.v_proj))
         mask = local_mask if self.window and length > self.window else "causal"
         # GPT-Neo uses unscaled dot products. Preserve the scale when
         # padding narrow heads for the stock MLX implementation.
@@ -100,10 +101,11 @@ class Experts(nn.Module):
             y = y * self.norm_weight[experts] + self.norm_bias[experts]
         y = mx.gather_mm(y[:, None, :], self.down_weight.swapaxes(-1, -2),
                          rhs_indices=experts, sorted_indices=True).squeeze(1)
-        y = y + self.down_bias[experts]
         if custom:
-            combined = combine(y, weights, inverse)
+            # The combine kernel also adds each route's expert output bias.
+            combined = combine(y, self.down_bias, mx.stop_gradient(experts), weights, inverse)
         else:
+            y = y + self.down_bias[experts]
             combined = (y[inverse].reshape(*selected.shape, -1) * weights[..., None]).sum(axis=1)
 
         shares = counts.astype(mx.float32) / selected.size

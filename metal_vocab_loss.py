@@ -37,16 +37,6 @@ T row_sum(T x) {
     x += simd_shuffle_xor(x, 4);
     return x;
 }
-template <int L>
-float lanes_max(float x) {
-    for (int mask = L / 2; mask > 0; mask /= 2) x = max(x, simd_shuffle_xor(x, mask));
-    return x;
-}
-template <int L>
-float lanes_sum(float x) {
-    for (int mask = L / 2; mask > 0; mask /= 2) x += simd_shuffle_xor(x, mask);
-    return x;
-}
 float row_max(float x) {
     x = max(x, simd_shuffle_xor(x, 1));
     x = max(x, simd_shuffle_xor(x, 2));
@@ -102,85 +92,112 @@ _FORWARD = r"""
 _FUSED = r"""
     // One pass computes the loss statistics and the hidden-state gradient.
     // As in FlashAttention, each row keeps a running maximum m, the sum
-    // s = sum exp(l - m), and acc = sum exp(l - m) * w over this vocabulary
-    // chunk. When m increases, the row's s and acc are rescaled. The host
-    // merges chunks, so the logits are never recomputed in backward.
-    constexpr int L = 128 / M;  // lanes per row
-    uint lane = thread_position_in_threadgroup.x;
-    uint row_tile = threadgroup_position_in_grid.x;
-    uint col_tile = threadgroup_position_in_grid.y;
-    uint local_row = lane / L;
-    uint row = row_tile * M + local_row;
-    uint sublane = lane % L;
-    uint label = row < ROWS ? targets[row] : 0;
-    threadgroup float buf[M * C];
-    threadgroup bfloat probs[M * C];
-    threadgroup float row_scale[M];
+    // s = sum exp(l - m), and acc = sum exp(l - m) * w, rescaled when m
+    // grows. The host merges chunks, so backward never recomputes logits.
+    // Each SIMD group is an independent
+    // worker over its own vocabulary chunk for the threadgroup's 16 rows. The
+    // logits stay in the matrix unit's cooperative tensor: masking, the row
+    // maximum, exp, and the row sum run there, with reduce_rows for the
+    // reductions. Only BF16 probabilities go to threadgroup memory, as the
+    // left operand of the gradient matmul.
+    constexpr int M = 16;
+    const uint sg = simdgroup_index_in_threadgroup;
+    const uint lane = thread_index_in_simdgroup;
+    const uint row_tile = threadgroup_position_in_grid.x;
+    const uint chunk = threadgroup_position_in_grid.y * 4 + sg;
+    threadgroup bfloat probs_all[4][M * C];
+    threadgroup float state_all[4][5][M];
+    threadgroup uint labels[M];
+    threadgroup bfloat* probs = probs_all[sg];
+    threadgroup float* m = state_all[sg][0];
+    threadgroup float* s = state_all[sg][1];
+    threadgroup float* value = state_all[sg][2];
+    threadgroup float* scale = state_all[sg][3];
+    threadgroup float* reduced = state_all[sg][4];
+    if (sg == 0 && lane < M) {
+        uint row = row_tile * M + lane;
+        labels[lane] = row < ROWS ? uint(targets[row]) : 0u;
+    }
+    if (lane < M) {
+        m[lane] = -INFINITY;
+        s[lane] = 0.0f;
+        value[lane] = 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    auto a = Matrix<threadgroup bfloat>(probs, dextents<int, 2>(C, M));
-    auto b = Matrix<device bfloat>(const_cast<device bfloat*>(weight) + col_tile * CHUNK * 64, dextents<int, 2>(64, CHUNK));
-    auto a_slice = a.slice(0, 0);
-    auto b_slice = b.slice(0, 0);
-    constexpr auto desc = matmul2d_descriptor(M, 64, C, false, false, true,
-                                               matmul2d_descriptor::mode::multiply_accumulate);
-    matmul2d<desc, execution_simdgroups<4>> op;
-    auto acc = op.template get_destination_cooperative_tensor<
-        metal::remove_addrspace_t<decltype(a_slice)>,
-        metal::remove_addrspace_t<decltype(b_slice)>, float>();
+    auto xa = Matrix<device bfloat>(const_cast<device bfloat*>(x) + row_tile * M * 64, dextents<int, 2>(64, M));
+    auto wa = Matrix<device bfloat>(const_cast<device bfloat*>(weight) + chunk * CHUNK * 64, dextents<int, 2>(64, CHUNK));
+    auto pa = Matrix<threadgroup bfloat>(probs, dextents<int, 2>(C, M));
+    auto x_tile = xa.slice(0, 0);
+    auto w_first = wa.slice(0, 0);
+    auto p_tile = pa.slice(0, 0);
+    constexpr auto logit_desc = matmul2d_descriptor(M, C, 64, false, true);
+    matmul2d<logit_desc, execution_simdgroup> logit_op;
+    constexpr auto grad_desc = matmul2d_descriptor(M, 64, C, false, false, true,
+                                                    matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<grad_desc, execution_simdgroup> grad_op;
+    using XT = metal::remove_addrspace_t<decltype(x_tile)>;
+    using WT = metal::remove_addrspace_t<decltype(w_first)>;
+    using PT = metal::remove_addrspace_t<decltype(p_tile)>;
+    auto logits = logit_op.template get_destination_cooperative_tensor<XT, WT, float>();
+    auto rows = logit_op.template get_row_reduction_destination_cooperative_tensor<XT, WT, float>();
+    auto acc = grad_op.template get_destination_cooperative_tensor<PT, WT, float>();
     for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
         if (acc.is_valid_element(i)) acc[i] = 0.0f;
     }
 
-    float m = -INFINITY;
-    float s = 0.0f;
-    float value = 0.0f;
     for (uint tile = 0; tile < CHUNK / C; ++tile) {
-        uint offset = col_tile * CHUNK + tile * C;
+        const uint offset = chunk * CHUNK + tile * C;
         if (offset >= VOCAB) break;
-        project_logits<M, C>(x + row_tile * M * 64, weight + offset * 64, buf);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        threadgroup float* row_data = buf + local_row * C;
-        threadgroup bfloat* row_probs = probs + local_row * C;
-        float tile_max = -INFINITY;
-        for (uint col = sublane; col < C; col += L) {
-            if (offset + col < VOCAB) tile_max = max(tile_max, float(bfloat(row_data[col])));
+        auto w_tile = wa.slice(0, tile * C);
+        logit_op.run(x_tile, w_tile, logits);
+        for (uint16_t i = 0; i < logits.get_capacity(); ++i) {
+            if (!logits.is_valid_element(i)) continue;
+            auto at = logits.get_multidimensional_index(i);
+            const uint col = offset + at[0];
+            const float l = col < VOCAB ? float(bfloat(logits[i])) : -INFINITY;
+            logits[i] = l;
+            if (col == labels[at[1]]) value[at[1]] = l;
         }
-        float next = max(m, lanes_max<L>(tile_max));
-        float rescale = fast::exp(m - next);
-        s *= rescale;
-        for (uint col = sublane; col < C; col += L) {
-            float p = 0.0f;
-            if (offset + col < VOCAB) {
-                p = fast::exp(float(bfloat(row_data[col])) - next);
-                s += p;
-            }
-            row_probs[col] = bfloat(p);
+        reduce_rows(logits, rows, reduction_operation::max, -INFINITY);
+        for (uint16_t i = 0; i < rows.get_capacity(); ++i) {
+            if (rows.is_valid_element(i)) reduced[rows.get_multidimensional_index(i)[0]] = rows[i];
         }
-        m = next;
-        if (sublane == 0) {
-            row_scale[local_row] = rescale;
-            if (label >= offset && label < offset + C) value = float(bfloat(row_data[label - offset]));
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane < M) {
+            const float next = max(m[lane], reduced[lane]);
+            scale[lane] = fast::exp(m[lane] - next);
+            m[lane] = next;
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint16_t i = 0; i < logits.get_capacity(); ++i) {
+            if (!logits.is_valid_element(i)) continue;
+            auto at = logits.get_multidimensional_index(i);
+            const float p = fast::exp(logits[i] - m[at[1]]);
+            logits[i] = p;
+            probs[at[1] * C + at[0]] = bfloat(p);
+        }
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
-            if (acc.is_valid_element(i)) acc[i] *= row_scale[acc.get_multidimensional_index(i)[1]];
+            if (acc.is_valid_element(i)) acc[i] *= scale[acc.get_multidimensional_index(i)[1]];
         }
-        auto weights_tile = b.slice(0, tile * C);
-        op.run(a_slice, weights_tile, acc);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        reduce_rows(logits, rows, reduction_operation::sum, 0.0f);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint16_t i = 0; i < rows.get_capacity(); ++i) {
+            if (rows.is_valid_element(i)) reduced[rows.get_multidimensional_index(i)[0]] = rows[i];
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane < M) s[lane] = s[lane] * scale[lane] + reduced[lane];
+        grad_op.run(p_tile, w_tile, acc);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
     }
-    s = lanes_sum<L>(s);
-    auto dest = Matrix<threadgroup float>(buf, dextents<int, 2>(64, M));
+    const uint valid_rows = min(uint(M), uint(ROWS) - row_tile * M);
+    auto dest = Matrix<device float>(partial + (chunk * ROWS + row_tile * M) * 64, dextents<int, 2>(64, valid_rows));
     acc.store(dest);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sublane == 0 && row < ROWS) {
-        maxes[col_tile * ROWS + row] = m;
-        sums[col_tile * ROWS + row] = s;
-        chosen[col_tile * ROWS + row] = value;
-    }
-    for (uint i = lane; i < M * 64; i += 128) {
-        uint r = row_tile * M + i / 64;
-        if (r < ROWS) partial[(col_tile * ROWS + r) * 64 + i % 64] = buf[i];
+    if (lane < valid_rows) {
+        const uint at = chunk * ROWS + row_tile * M + lane;
+        maxes[at] = m[lane];
+        sums[at] = s[lane];
+        chosen[at] = value[lane];
     }
 """
 
@@ -199,14 +216,19 @@ def supports_tiled_loss():
             and mx.device_info().get("architecture", "").startswith("applegpu_g17"))
 
 
-# Vocabulary columns per threadgroup. The fused training kernel merges a
-# 64-wide FP32 accumulator per chunk on the host, so it prefers fewer, larger
-# chunks. The loss-only kernel prefers more parallel work.
+# Vocabulary columns per threadgroup in the loss-only evaluation kernel.
 _EVAL_CHUNK = 1024
-_TRAIN_CHUNK = 4096
-# Token rows per threadgroup in the fused kernel (16 or 32). On an M5 Pro, 32
-# rows reuse each head tile more but run slower: the exp work dominates.
-_TRAIN_ROWS = 16
+# The training kernel runs one SIMD-group worker per vocabulary chunk. The
+# vocabulary is split into _SIMD_CHUNKS equal chunks (four per threadgroup),
+# so each worker has similar work for any vocabulary size. On an M5 Pro, 16
+# chunks of 32-column tiles measured fastest; 128-column tiles spill the
+# cooperative tensors out of registers.
+_SIMD_CHUNKS = 16
+_SIMD_TILE = 32
+
+
+def _simd_chunk(vocab):
+    return -(-vocab // (_SIMD_CHUNKS * _SIMD_TILE)) * _SIMD_TILE
 
 
 @lru_cache(maxsize=16)
@@ -230,10 +252,13 @@ def _tiled_loss(rows, vocab):
     def with_grad(hidden, x, w, targets):
         # `hidden` is the unpadded input in its own dtype. The kernel reads the
         # padded BF16 copy `x`, and backward returns the gradient to `hidden`.
-        tiles = (vocab + _TRAIN_CHUNK - 1) // _TRAIN_CHUNK
-        maxes, sums, chosen, partial = launch(
-            _fused, [x, w, targets], [(tiles, rows)] * 3 + [(tiles, rows, 64)], _TRAIN_CHUNK,
-            _TRAIN_ROWS, [("M", _TRAIN_ROWS)])
+        # Four SIMD-group workers per threadgroup, one vocabulary chunk each.
+        shapes = [(_SIMD_CHUNKS, rows)] * 3 + [(_SIMD_CHUNKS, rows, 64)]
+        maxes, sums, chosen, partial = _fused(
+            inputs=[x, w, targets], output_shapes=shapes, output_dtypes=[mx.float32] * 4,
+            template=[("ROWS", rows), ("VOCAB", vocab), ("C", _SIMD_TILE), ("CHUNK", _simd_chunk(vocab))],
+            grid=((rows + 15) // 16 * 128, _SIMD_CHUNKS // 4, 1), threadgroup=(128, 1, 1),
+        )
         peak = maxes.max(axis=0)
         scale = mx.exp(maxes - peak)
         total = (sums * scale).sum(axis=0)
@@ -251,9 +276,8 @@ def _tiled_loss(rows, vocab):
         grad = (dy[:, None] * grad).astype(hidden.dtype)
         return grad, mx.zeros_like(x), mx.zeros_like(w), mx.zeros_like(targets)
 
-    chunk = max(_EVAL_CHUNK, _TRAIN_CHUNK)
-    tile_rows = max(16, _TRAIN_ROWS)
-    return loss_only, with_grad, (rows + tile_rows - 1) // tile_rows * tile_rows, (vocab + chunk - 1) // chunk * chunk
+    padded = max(-(-vocab // _EVAL_CHUNK) * _EVAL_CHUNK, _SIMD_CHUNKS * _simd_chunk(vocab))
+    return loss_only, with_grad, (rows + 15) // 16 * 16, padded
 
 
 def tiled_cross_entropy(hidden, weight, targets, *, with_grad=True):

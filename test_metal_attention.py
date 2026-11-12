@@ -19,7 +19,7 @@ class MetalAttentionTest(unittest.TestCase):
         mx.random.seed(42)
         for length, window in ((131, 131), (320, 256), (320, 64), (512, 512)):
             with self.subTest(length=length, window=window):
-                # Two batches and three heads in the (batch, time, heads, 4) layout.
+                # Two batches and three heads, packed as (batch, time, 3, heads, 4).
                 q, k, v = [mx.random.normal((2, length, 3, 4)) for _ in range(3)]
                 q, k = 4 * q, 4 * k
                 cotangent = mx.random.normal(q.shape)
@@ -35,9 +35,10 @@ class MetalAttentionTest(unittest.TestCase):
                     y = (probabilities[..., None] * v[..., None, :, :]).sum(axis=-2)
                     return y.transpose(0, 2, 1, 3)
 
-                actual, actual_grad = mx.vjp(
-                    lambda q, k, v: causal_attention(q, k, v, window), (q, k, v), (cotangent,)
-                )
+                def packed(q, k, v):
+                    return causal_attention(mx.stack([q, k, v], axis=2), window)
+
+                actual, actual_grad = mx.vjp(packed, (q, k, v), (cotangent,))
                 expected, expected_grad = mx.vjp(reference, (q, k, v), (cotangent,))
                 for name, got, want in zip(
                     ("output", "dQ", "dK", "dV"), actual + actual_grad, expected + expected_grad, strict=True
