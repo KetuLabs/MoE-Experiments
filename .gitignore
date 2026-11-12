@@ -1,0 +1,7 @@
+.env
+.DS_Store
+.ipynb_checkpoints/
+archive/
+__pycache__/
+.mlx-cache/
+moe_stage1_mlx.safetensors
