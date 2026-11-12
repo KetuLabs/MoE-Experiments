@@ -1,133 +1,136 @@
-"""Metal forward and backward for unscaled, four-channel GPT-Neo attention."""
+"""Metal forward and backward for unscaled, four-channel GPT-Neo attention.
+
+Inputs use the projection layout (batch, time, heads, 4), so the model needs
+no transposes. One threadgroup handles one (batch, head) pair and keeps that
+head's keys and values (or queries and output gradients) in threadgroup
+memory. Each thread owns row r and row T - 1 - r, so every thread does about
+the same causal work.
+"""
 
 from functools import lru_cache
 
 import mlx.core as mx
 
 HEADER = r"""
-template <ushort G>
-float reduce_sum(float x) {
-    for (ushort mask = G / 2; mask > 0; mask /= 2)
-        x += simd_shuffle_xor(x, mask);
-    return x;
-}
-template <ushort G>
-float reduce_max(float x) {
-    for (ushort mask = G / 2; mask > 0; mask /= 2)
-        x = max(x, simd_shuffle_xor(x, mask));
-    return x;
-}
-template <ushort G>
-float4 reduce4(float4 x) {
-    for (ushort mask = G / 2; mask > 0; mask /= 2)
-        x += simd_shuffle_xor(x, mask);
-    return x;
-}
+// Element (b, t, h) of a (B, T, H, 4) array, viewed as float4. A macro, so
+// it expands where the kernel's T and H template parameters are in scope.
+#define AT(b, t, h) (((b) * T + (t)) * H + (h))
 """
 
 FORWARD = r"""
-    // Four SIMD lanes work on one query row. Each lane maintains a partial
-    // softmax and weighted value sum, then all four merge their statistics.
-    const uint tid = thread_position_in_grid.x;
-    const uint row = tid / G;
-    if (row >= ROWS) return;
-    const uint lane = tid % G;
-    const uint i = row % T;
-    const uint base = row - i;
-    const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
-    const float4 qr = reinterpret_cast<device const float4*>(q)[row];
-    device const float4* keys = reinterpret_cast<device const float4*>(k) + base;
-    device const float4* values = reinterpret_cast<device const float4*>(v) + base;
-    float max_score = -INFINITY;
-    float sum = 0.0f;
-    float4 num = 0.0f;
-    for (uint j = first + lane; j <= i; j += G) {
-        float score = dot(qr, keys[j]);
-        if (score > max_score) {
-            const float rescale = fast::exp(max_score - score);
-            num = fma(num, rescale, values[j]);
-            sum = fma(sum, rescale, 1.0f);
-            max_score = score;
-        } else {
-            const float p = fast::exp(score - max_score);
-            num = fma(values[j], p, num);
-            sum += p;
-        }
+    // Two passes per query row: find the row maximum, then accumulate the
+    // softmax sum and weighted values with one exp per key.
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint b = threadgroup_position_in_grid.y / H;
+    const uint h = threadgroup_position_in_grid.y % H;
+    threadgroup float4 keys[T];
+    threadgroup float4 values[T];
+    device const float4* q4 = reinterpret_cast<device const float4*>(q);
+    device const float4* k4 = reinterpret_cast<device const float4*>(k);
+    device const float4* v4 = reinterpret_cast<device const float4*>(v);
+    for (uint t = tid; t < T; t += THREADS) {
+        keys[t] = k4[AT(b, t, h)];
+        values[t] = v4[AT(b, t, h)];
     }
-    const float max_row = reduce_max<G>(max_score);
-    const float rescale = fast::exp(max_score - max_row);
-    const float denom = reduce_sum<G>(sum * rescale);
-    const float4 out = reduce4<G>(num * rescale) / denom;
-    if (lane == 0) {
-        reinterpret_cast<device float4*>(y)[row] = out;
-        lse[row] = max_row + log(denom);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint pass = 0; pass < 2; ++pass) {
+        if (tid >= (pass == 0 ? (T + 1) / 2 : T / 2)) break;
+        const uint i = pass == 0 ? tid : T - 1 - tid;
+        const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
+        const float4 qi = q4[AT(b, i, h)];
+        float peak = -INFINITY;
+        for (uint j = first; j <= i; ++j) peak = max(peak, dot(qi, keys[j]));
+        float sum = 0.0f;
+        float4 acc = 0.0f;
+        for (uint j = first; j <= i; ++j) {
+            const float p = fast::exp(dot(qi, keys[j]) - peak);
+            sum += p;
+            acc = fma(values[j], p, acc);
+        }
+        reinterpret_cast<device float4*>(y)[AT(b, i, h)] = acc / sum;
+        lse[AT(b, i, h)] = peak + log(sum);
     }
 """
 
 DQ = r"""
-    // dS_ij = P_ij * (dY_i dot V_j - dY_i dot Y_i).
-    const uint tid = thread_position_in_grid.x;
-    const uint row = tid / G;
-    if (row >= ROWS) return;
-    const uint lane = tid % G;
-    const uint i = row % T;
-    const uint base = row - i;
-    const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
-    const float4 qr = reinterpret_cast<device const float4*>(q)[row];
-    const float4 dyr = reinterpret_cast<device const float4*>(dy)[row];
-    const float4 yr = reinterpret_cast<device const float4*>(y)[row];
-    const float d = dot(dyr, yr);
-    const float norm = lse[row];
-    device const float4* keys = reinterpret_cast<device const float4*>(k) + base;
-    device const float4* values = reinterpret_cast<device const float4*>(v) + base;
-    float4 acc = 0.0f;
-    for (uint j = first + lane; j <= i; j += G) {
-        const float4 kj = keys[j];
-        const float p = fast::exp(dot(qr, kj) - norm);
-        const float ds = p * (dot(dyr, values[j]) - d);
-        acc = fma(kj, ds, acc);
+    // dS_ij = P_ij * (dY_i dot V_j - dY_i dot Y_i), and dQ_i = sum_j dS_ij K_j.
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint b = threadgroup_position_in_grid.y / H;
+    const uint h = threadgroup_position_in_grid.y % H;
+    threadgroup float4 keys[T];
+    threadgroup float4 values[T];
+    device const float4* k4 = reinterpret_cast<device const float4*>(k);
+    device const float4* v4 = reinterpret_cast<device const float4*>(v);
+    for (uint t = tid; t < T; t += THREADS) {
+        keys[t] = k4[AT(b, t, h)];
+        values[t] = v4[AT(b, t, h)];
     }
-    acc = reduce4<G>(acc);
-    if (lane == 0) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint pass = 0; pass < 2; ++pass) {
+        if (tid >= (pass == 0 ? (T + 1) / 2 : T / 2)) break;
+        const uint i = pass == 0 ? tid : T - 1 - tid;
+        const uint row = AT(b, i, h);
+        const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
+        const float4 qi = reinterpret_cast<device const float4*>(q)[row];
+        const float4 dyi = reinterpret_cast<device const float4*>(dy)[row];
+        const float d = dot(dyi, reinterpret_cast<device const float4*>(y)[row]);
+        const float norm = lse[row];
+        float4 acc = 0.0f;
+        for (uint j = first; j <= i; ++j) {
+            const float4 kj = keys[j];
+            const float p = fast::exp(dot(qi, kj) - norm);
+            acc = fma(kj, p * (dot(dyi, values[j]) - d), acc);
+        }
         reinterpret_cast<device float4*>(dq)[row] = acc;
         delta[row] = d;
     }
 """
 
 DKV = r"""
-    // Each lane group owns a key row, so dK and dV need no atomic updates.
-    const uint tid = thread_position_in_grid.x;
-    const uint row = tid / G;
-    if (row >= ROWS) return;
-    const uint lane = tid % G;
-    const uint j = row % T;
-    const uint base = row - j;
-    const uint end = min(uint(T), j + WINDOW);
-    const float4 kr = reinterpret_cast<device const float4*>(k)[row];
-    const float4 vr = reinterpret_cast<device const float4*>(v)[row];
-    device const float4* queries = reinterpret_cast<device const float4*>(q) + base;
-    device const float4* grads = reinterpret_cast<device const float4*>(dy) + base;
-    float4 acc_k = 0.0f;
-    float4 acc_v = 0.0f;
-    for (uint i = j + lane; i < end; i += G) {
-        const float4 qi = queries[i];
-        const float4 gi = grads[i];
-        const float p = fast::exp(dot(qi, kr) - lse[base + i]);
-        const float ds = p * (dot(gi, vr) - delta[base + i]);
-        acc_k = fma(qi, ds, acc_k);
-        acc_v = fma(gi, p, acc_v);
+    // Each thread owns key rows, so dK and dV need no atomic updates.
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint b = threadgroup_position_in_grid.y / H;
+    const uint h = threadgroup_position_in_grid.y % H;
+    threadgroup float4 queries[T];
+    threadgroup float4 grads[T];
+    threadgroup float norms[T];
+    threadgroup float deltas[T];
+    device const float4* q4 = reinterpret_cast<device const float4*>(q);
+    device const float4* dy4 = reinterpret_cast<device const float4*>(dy);
+    for (uint t = tid; t < T; t += THREADS) {
+        const uint row = AT(b, t, h);
+        queries[t] = q4[row];
+        grads[t] = dy4[row];
+        norms[t] = lse[row];
+        deltas[t] = delta[row];
     }
-    acc_k = reduce4<G>(acc_k);
-    acc_v = reduce4<G>(acc_v);
-    if (lane == 0) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint pass = 0; pass < 2; ++pass) {
+        if (tid >= (pass == 0 ? (T + 1) / 2 : T / 2)) break;
+        const uint j = pass == 0 ? tid : T - 1 - tid;
+        const uint row = AT(b, j, h);
+        const uint end = min(uint(T), j + WINDOW);
+        const float4 kj = reinterpret_cast<device const float4*>(k)[row];
+        const float4 vj = reinterpret_cast<device const float4*>(v)[row];
+        float4 acc_k = 0.0f;
+        float4 acc_v = 0.0f;
+        for (uint i = j; i < end; ++i) {
+            const float4 qi = queries[i];
+            const float4 gi = grads[i];
+            const float p = fast::exp(dot(qi, kj) - norms[i]);
+            acc_k = fma(qi, p * (dot(gi, vj) - deltas[i]), acc_k);
+            acc_v = fma(gi, p, acc_v);
+        }
         reinterpret_cast<device float4*>(dk)[row] = acc_k;
         reinterpret_cast<device float4*>(dv)[row] = acc_v;
     }
 """
 
+
 def _kernel(name, inputs, outputs, source):
     return mx.fast.metal_kernel(name=name, input_names=inputs, output_names=outputs,
                                 source=source, header=HEADER)
+
 
 _forward = _kernel("tiny_attention_fwd", ["q", "k", "v"], ["y", "lse"], FORWARD)
 _backward_q = _kernel("tiny_attention_dq", ["q", "k", "v", "dy", "y", "lse"], ["dq", "delta"], DQ)
@@ -135,11 +138,11 @@ _backward_kv = _kernel("tiny_attention_dkv", ["q", "k", "v", "dy", "lse", "delta
 
 
 def _launch(op, inputs, outputs, shape, window):
-    group = 4
-    rows = shape[0] * shape[1] * shape[2]
+    batch, length, heads, _ = shape
+    threads = max(32, ((length + 1) // 2 + 31) // 32 * 32)
     return op(inputs=inputs, output_shapes=outputs, output_dtypes=[mx.float32] * len(outputs),
-              template=[("T", shape[2]), ("WINDOW", window), ("ROWS", rows), ("G", group)],
-              grid=(rows * group, 1, 1), threadgroup=(128, 1, 1))
+              template=[("T", length), ("H", heads), ("WINDOW", window), ("THREADS", threads)],
+              grid=(threads, batch * heads, 1), threadgroup=(threads, 1, 1))
 
 
 @lru_cache(maxsize=16)
@@ -163,5 +166,10 @@ def _attention(window):
 
 
 def causal_attention(q, k, v, window):
-    """Return the attention output for FP32 arrays shaped (batch, heads, time, 4)."""
+    """Return attention for contiguous FP32 arrays shaped (batch, time, heads, 4).
+
+    Supports up to 512 positions, the limit of the threadgroup buffers.
+    """
+    if q.shape[1] > 512:
+        raise ValueError("Metal attention supports at most 512 positions.")
     return _attention(window)(q, k, v)[0]

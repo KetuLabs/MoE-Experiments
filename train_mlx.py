@@ -142,7 +142,7 @@ def evaluate(model, blocks, batch_size, max_batches=50):
     total, tokens, totals = 0.0, 0, None
     for start in range(0, min(len(blocks), max_batches * batch_size), batch_size):
         ids = mx.array(blocks[start:start + batch_size].astype(np.int32))
-        ce, _, counts = model.loss_terms(ids)
+        ce, _, counts = model.loss_terms(ids, with_grad=False)
         mx.eval(ce, counts)
         n = ids.shape[0] * (ids.shape[1] - 1)
         total += ce.item() * n

@@ -34,19 +34,21 @@ class Attention(nn.Module):
         batch, length, width = x.shape
         head_dim = width // self.heads
         shape = (batch, length, self.heads, head_dim)
-        q = self.q_proj(x).reshape(shape).transpose(0, 2, 1, 3)
-        k = self.k_proj(x).reshape(shape).transpose(0, 2, 1, 3)
-        v = self.v_proj(x).reshape(shape).transpose(0, 2, 1, 3)
+        q = self.q_proj(x).reshape(shape)
+        k = self.k_proj(x).reshape(shape)
+        v = self.v_proj(x).reshape(shape)
         if self.metal_attention and head_dim == 4 and q.dtype == mx.float32 and 128 <= length <= 512:
+            # The Metal kernels read the (batch, time, heads, 4) layout directly.
             y = causal_attention(q, k, v, min(length, self.window or length))
-        else:
-            mask = local_mask if self.window and length > self.window else "causal"
-            # GPT-Neo uses unscaled dot products. Preserve the scale when
-            # padding narrow heads for the stock MLX implementation.
-            if head_dim < 32:
-                padding = [(0, 0)] * 3 + [(0, 32 - head_dim)]
-                q, k, v = (mx.pad(tensor, padding) for tensor in (q, k, v))
-            y = mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0, mask=mask)
+            return self.out_proj(y.reshape(x.shape))
+        q, k, v = (tensor.transpose(0, 2, 1, 3) for tensor in (q, k, v))
+        mask = local_mask if self.window and length > self.window else "causal"
+        # GPT-Neo uses unscaled dot products. Preserve the scale when
+        # padding narrow heads for the stock MLX implementation.
+        if head_dim < 32:
+            padding = [(0, 0)] * 3 + [(0, 32 - head_dim)]
+            q, k, v = (mx.pad(tensor, padding) for tensor in (q, k, v))
+        y = mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0, mask=mask)
         y = y[..., :head_dim].transpose(0, 2, 1, 3).reshape(x.shape)
         return self.out_proj(y)
 
@@ -176,14 +178,20 @@ class TinyStoriesMoE(nn.Module):
             return x.astype(mx.bfloat16) @ self.wte.weight.astype(mx.bfloat16).T
         return self.wte.as_linear(x)
 
-    def loss_terms(self, ids, target_indices=None):
+    def loss_terms(self, ids, target_indices=None, *, with_grad=True):
+        """Return mean CE, balance loss, and expert counts.
+
+        ``with_grad=False`` selects the cheaper loss-only head kernel for
+        evaluation. Its value is the same, but it does not support gradients.
+        """
         x, balance, counts = self.features(ids)
         hidden = x[:, :-1].reshape(-1, x.shape[-1])
         labels = ids[:, 1:].flatten()
         if target_indices is not None:
             hidden, labels = hidden[target_indices], labels[target_indices]
         if self.metal_loss and self.bf16_head and hidden.shape[1] == 64 and 2048 <= hidden.shape[0] <= 8192:
-            losses = tiled_cross_entropy(hidden, self.wte.weight.astype(mx.bfloat16), labels)
+            losses = tiled_cross_entropy(hidden, self.wte.weight.astype(mx.bfloat16), labels,
+                                         with_grad=with_grad)
         else:
             losses = mx.fast.cross_entropy(self.project(hidden), labels)
         return losses.mean(), balance, counts

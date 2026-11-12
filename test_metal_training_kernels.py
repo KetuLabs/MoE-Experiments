@@ -77,17 +77,39 @@ class MetalTrainingKernelsTest(unittest.TestCase):
         if not supports_tiled_loss():
             self.skipTest("Tiled TensorOps requires an M5 GPU and macOS 27 or newer")
         # Partial token/vocabulary tiles and labels from both ends of the vocab.
-        hidden = mx.random.normal((47, 64))
+        # The second case puts the largest logits in the last vocabulary chunk,
+        # so the running maximum and the gradient accumulator must rescale.
+        cases = []
         weight = (0.1 * mx.random.normal((2113, 64))).astype(mx.bfloat16)
         labels = mx.where(mx.arange(47) % 2 == 0, 0, 2112).astype(mx.int32)
-        cotangent = mx.random.uniform(0.05, 1., (47,))
-        stock = lambda x: mx.fast.cross_entropy(x.astype(mx.bfloat16) @ weight.T, labels)
-        tiled = lambda x: tiled_cross_entropy(x, weight, labels)
-        (actual,), (actual_grad,) = mx.vjp(tiled, (hidden,), (cotangent,))
-        (expected,), (expected_grad,) = mx.vjp(stock, (hidden,), (cotangent,))
-        self.assertTrue(mx.allclose(actual, expected, atol=3e-5, rtol=3e-5).item())
-        relative_error = (mx.linalg.norm(actual_grad - expected_grad) / mx.linalg.norm(expected_grad)).item()
-        self.assertLess(relative_error, 0.002)
+        cases.append(("mild", mx.random.normal((47, 64)), weight, labels))
+        weight = 0.3 * mx.random.normal((5000, 64))
+        weight = mx.concatenate([weight[:-300], 4 * weight[-300:]]).astype(mx.bfloat16)
+        cases.append(("late peak", 2 * mx.random.normal((300, 64)), weight,
+                      mx.random.randint(0, 5000, (300,)).astype(mx.int32)))
+        for name, hidden, weight, labels in cases:
+            with self.subTest(name):
+                cotangent = mx.random.uniform(0.05, 1., (hidden.shape[0],))
+                head = weight.astype(mx.float32)
+
+                def exact(x):
+                    # FP32 softmax over the BF16-rounded logits the kernel uses.
+                    # Logits pass through BF16 as a value only, without rounding
+                    # the gradient.
+                    logits = x @ head.T
+                    logits = logits + mx.stop_gradient(logits.astype(mx.bfloat16).astype(mx.float32) - logits)
+                    target = mx.take_along_axis(logits, labels[:, None], axis=-1)[:, 0]
+                    return mx.logsumexp(logits, axis=-1) - target
+
+                rounded = hidden.astype(mx.bfloat16).astype(mx.float32)
+                tiled = lambda x: tiled_cross_entropy(x, weight, labels)
+                (actual,), (actual_grad,) = mx.vjp(tiled, (hidden,), (cotangent,))
+                (expected,), (expected_grad,) = mx.vjp(exact, (rounded,), (cotangent,))
+                loss_only = tiled_cross_entropy(hidden, weight, labels, with_grad=False)
+                self.assertTrue(mx.allclose(actual, expected, atol=3e-5, rtol=3e-5).item())
+                self.assertTrue(mx.allclose(loss_only, expected, atol=3e-5, rtol=3e-5).item())
+                error = (mx.linalg.norm(actual_grad - expected_grad) / mx.linalg.norm(expected_grad)).item()
+                self.assertLess(error, 0.002)
 
 
 if __name__ == "__main__":

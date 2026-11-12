@@ -17,12 +17,10 @@ class MetalAttentionTest(unittest.TestCase):
 
         mx.set_default_device(mx.gpu)
         mx.random.seed(42)
-        for length, window in ((131, 131), (320, 256), (512, 512)):
+        for length, window in ((131, 131), (320, 256), (320, 64), (512, 512)):
             with self.subTest(length=length, window=window):
-                q, k, v = [
-                    mx.random.normal((1, length, 2, 4)).transpose(0, 2, 1, 3)
-                    for _ in range(3)
-                ]
+                # Two batches and three heads in the (batch, time, heads, 4) layout.
+                q, k, v = [mx.random.normal((2, length, 3, 4)) for _ in range(3)]
                 q, k = 4 * q, 4 * k
                 cotangent = mx.random.normal(q.shape)
                 distance = mx.arange(length)[:, None] - mx.arange(length)[None, :]
@@ -31,9 +29,11 @@ class MetalAttentionTest(unittest.TestCase):
                 def reference(q, k, v):
                     # Use explicit FP32 reductions so TF32 matmuls cannot
                     # change the reference. The test sizes are small.
+                    q, k, v = (tensor.transpose(0, 2, 1, 3) for tensor in (q, k, v))
                     scores = (q[..., :, None, :] * k[..., None, :, :]).sum(axis=-1)
                     probabilities = mx.softmax(mx.where(mask, scores, -float("inf")), axis=-1)
-                    return (probabilities[..., None] * v[..., None, :, :]).sum(axis=-2)
+                    y = (probabilities[..., None] * v[..., None, :, :]).sum(axis=-2)
+                    return y.transpose(0, 2, 1, 3)
 
                 actual, actual_grad = mx.vjp(
                     lambda q, k, v: causal_attention(q, k, v, window), (q, k, v), (cotangent,)

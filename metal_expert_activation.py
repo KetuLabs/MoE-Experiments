@@ -47,34 +47,64 @@ _fwd = mx.fast.metal_kernel(
 )
 
 _bwd = mx.fast.metal_kernel(
-    name="expert_gelu_norm_input_grad", input_names=["x", "bias", "gamma", "expert", "normed", "scale", "dy"],
-    output_names=["dx"], header=_HEADER, source=r"""
+    name="expert_gelu_norm_grad", input_names=["x", "bias", "gamma", "expert", "normed", "scale", "dy"],
+    output_names=["dx", "dbias", "dgamma", "dbeta"], header=_HEADER, atomic_outputs=True, source=r"""
+    // Each SIMD group walks R consecutive rows. Rows arrive sorted by expert,
+    // so it sums the parameter gradients in registers and adds them to the
+    // expert's row only when the expert changes.
     uint tid = thread_position_in_grid.x;
-    uint row = tid / 32;
-    if (row >= N) return;
+    uint start = (tid / 32) * R;
+    if (start >= N) return;
     uint lane = tid % 32;
-    uint e = expert[row] * 128;
-    float g[4];
-    float n[4];
-    float sum_g = 0.0f;
-    float sum_gn = 0.0f;
-    for (uint i = 0; i < 4; ++i) {
-        uint col = lane + 32*i;
-        g[i] = dy[row*128+col] * gamma[e+col];
-        n[i] = normed[row*128+col];
-        sum_g += g[i];
-        sum_gn += g[i] * n[i];
-    }
-    float mean_g = simd_sum(sum_g) / 128.0f;
-    float mean_gn = simd_sum(sum_gn) / 128.0f;
-    for (uint i = 0; i < 4; ++i) {
-        uint col = lane + 32*i;
-        float a = x[row*128+col] + bias[e+col];
-        float gelu_grad = gaussian_cdf(a) + a * 0.3989422804014327f * fast::exp(-0.5f*a*a);
-        dx[row*128+col] = (g[i] - mean_g - n[i] * mean_gn) * scale[row] * gelu_grad;
+    uint end = min(start + R, uint(N));
+    uint current = expert[start];
+    float sum_dx[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float sum_dyn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float sum_dy[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint row = start; row <= end; ++row) {
+        uint ex = row < end ? uint(expert[row]) : 0xffffffffu;
+        if (ex != current) {
+            for (uint i = 0; i < 4; ++i) {
+                uint at = current * 128 + lane + 32*i;
+                atomic_fetch_add_explicit(&dbias[at], sum_dx[i], memory_order_relaxed);
+                atomic_fetch_add_explicit(&dgamma[at], sum_dyn[i], memory_order_relaxed);
+                atomic_fetch_add_explicit(&dbeta[at], sum_dy[i], memory_order_relaxed);
+                sum_dx[i] = sum_dyn[i] = sum_dy[i] = 0.0f;
+            }
+            current = ex;
+        }
+        if (row == end) break;
+        uint e = ex * 128;
+        float d[4];
+        float g[4];
+        float n[4];
+        float sum_g = 0.0f;
+        float sum_gn = 0.0f;
+        for (uint i = 0; i < 4; ++i) {
+            uint col = lane + 32*i;
+            d[i] = dy[row*128+col];
+            g[i] = d[i] * gamma[e+col];
+            n[i] = normed[row*128+col];
+            sum_g += g[i];
+            sum_gn += g[i] * n[i];
+        }
+        float mean_g = simd_sum(sum_g) / 128.0f;
+        float mean_gn = simd_sum(sum_gn) / 128.0f;
+        for (uint i = 0; i < 4; ++i) {
+            uint col = lane + 32*i;
+            float a = x[row*128+col] + bias[e+col];
+            float gelu_grad = gaussian_cdf(a) + a * 0.3989422804014327f * fast::exp(-0.5f*a*a);
+            float value = (g[i] - mean_g - n[i] * mean_gn) * scale[row] * gelu_grad;
+            atomic_store_explicit(&dx[row*128+col], value, memory_order_relaxed);
+            sum_dx[i] += value;
+            sum_dyn[i] += d[i] * n[i];
+            sum_dy[i] += d[i];
+        }
     }
     """,
 )
+
+_ROWS_PER_GROUP = 16
 
 @mx.custom_function
 def _activation(x, bias, gamma, beta, expert):
@@ -91,14 +121,14 @@ def _activation_vjp(primals, cotangents, outputs):
     dy, _, _ = cotangents
     _, normed, scale = outputs
     n = x.shape[0]
-    dx, = _bwd(
-        inputs=[x, bias, gamma, expert, normed, scale, dy], output_shapes=[x.shape],
-        output_dtypes=[mx.float32], grid=(n*32, 1, 1), threadgroup=(256, 1, 1),
-        template=[("N", n)],
+    groups = (n + _ROWS_PER_GROUP - 1) // _ROWS_PER_GROUP
+    dx, dbias, dgamma, dbeta = _bwd(
+        inputs=[x, bias, gamma, expert, normed, scale, dy],
+        output_shapes=[x.shape, bias.shape, gamma.shape, beta.shape],
+        output_dtypes=[mx.float32] * 4, grid=(groups * 32, 1, 1), threadgroup=(256, 1, 1),
+        template=[("N", n), ("R", _ROWS_PER_GROUP)], init_value=0,
     )
-    return (dx, mx.zeros_like(bias).at[expert].add(dx),
-            mx.zeros_like(gamma).at[expert].add(dy * normed),
-            mx.zeros_like(beta).at[expert].add(dy), mx.zeros_like(expert))
+    return dx, dbias, dgamma, dbeta, mx.zeros_like(expert)
 
 
 def fused_activation(x, bias, gamma, beta, expert):
