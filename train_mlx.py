@@ -19,6 +19,7 @@ from huggingface_hub import hf_hub_download
 from mlx.utils import tree_flatten
 from tokenizers import Tokenizer
 
+from metal_optimizer import clip_and_adamw, supports_fused_adamw
 from moe_mlx import TOKENIZER_ID, from_torch, load_checkpoint, save_checkpoint
 
 END_OF_STORY = "<|endoftext|>"
@@ -155,7 +156,7 @@ def evaluate(model, blocks, batch_size, max_batches=50):
 def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
           aux_weight=0.01, eval_every=None, eval_batches=50, seed=0, compile_step=True,
           queue_depth=1, decay_start=0.0, sample_fraction=1.0, sample_until=0.0,
-          warmup_steps=None, weight_decay=0.01, clip_norm=1.0):
+          warmup_steps=None, weight_decay=0.01, clip_norm=1.0, fused_optimizer=True):
     steps_per_epoch = len(train_blocks) // batch_size
     if steps < 1 or steps_per_epoch < 1:
         raise ValueError("Training requires positive steps and at least one complete batch.")
@@ -175,10 +176,16 @@ def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
 
     value_and_grad = nn.value_and_grad(model, objective)
 
+    fused = fused_optimizer and supports_fused_adamw(optimizer, model.trainable_parameters())
+
     def update(ids, indices):
         (_, ce, balance), grads = value_and_grad(ids, indices)
-        grads, _ = optim.clip_grad_norm(grads, clip_norm)
-        optimizer.update(model, grads)
+        if fused:
+            # Same math as clip_grad_norm plus AdamW, in a few Metal kernels.
+            model.update(clip_and_adamw(optimizer, grads, model.trainable_parameters(), clip_norm))
+        else:
+            grads, _ = optim.clip_grad_norm(grads, clip_norm)
+            optimizer.update(model, grads)
         return ce, balance
 
     state = [model.state, optimizer.state]

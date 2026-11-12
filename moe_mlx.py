@@ -11,6 +11,7 @@ from mlx.utils import tree_flatten
 
 from metal_attention import causal_attention
 from metal_expert_activation import fused_activation
+from metal_layer_norm import LayerNorm
 from metal_routing import combine, dispatch_features, route_top2
 from metal_vocab_loss import supports_tiled_loss, tiled_cross_entropy
 
@@ -118,9 +119,9 @@ class Block(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         eps = config["layer_norm_epsilon"]
-        self.ln_1 = nn.LayerNorm(width, eps=eps)
+        self.ln_1 = LayerNorm(width, eps=eps)
         self.attn = Attention(config, window, metal_attention)
-        self.ln_2 = nn.LayerNorm(width, eps=eps)
+        self.ln_2 = LayerNorm(width, eps=eps)
         self.mlp = Experts(width, expert_hidden, count, top_k, metal_routing)
 
     def __call__(self, x, local_mask):
@@ -155,7 +156,7 @@ class TinyStoriesMoE(nn.Module):
                   self.expert_hidden, metal_attention, metal_routing)
             for kind, count in zip(config["attention_layers"], experts_per_layer, strict=True)
         ]
-        self.ln_f = nn.LayerNorm(width, eps=config["layer_norm_epsilon"])
+        self.ln_f = LayerNorm(width, eps=config["layer_norm_epsilon"])
         self.freeze()
         for block in self.h:
             block.mlp.unfreeze()

@@ -20,19 +20,21 @@ HEADER = r"""
 """
 
 FORWARD = r"""
-    // Two passes per query row: find the row maximum, then accumulate the
-    // softmax sum and weighted values with one exp per key.
+    // One pass per query row over keys in chunks of 8, as in FlashAttention:
+    // each chunk's scores sit in registers, then the running maximum, sum,
+    // and weighted values rescale once per chunk.
     const uint tid = thread_position_in_threadgroup.x;
     const uint b = threadgroup_position_in_grid.y / H;
     const uint h = threadgroup_position_in_grid.y % H;
-    threadgroup float4 keys[T];
-    threadgroup float4 values[T];
-    device const float4* q4 = reinterpret_cast<device const float4*>(qkv);
+    threadgroup float4 keys[T + 8];
+    threadgroup float4 values[T + 8];
     device const float4* k4 = reinterpret_cast<device const float4*>(qkv);
     device const float4* v4 = reinterpret_cast<device const float4*>(qkv);
-    for (uint t = tid; t < T; t += THREADS) {
-        keys[t] = k4[QKV(b, t, 1, h)];
-        values[t] = v4[QKV(b, t, 2, h)];
+    device const float4* q4 = reinterpret_cast<device const float4*>(qkv);
+    for (uint t = tid; t < T + 8; t += THREADS) {
+        // Zero padding past T keeps the last partial chunk finite.
+        keys[t] = t < T ? k4[QKV(b, t, 1, h)] : float4(0.0f);
+        values[t] = t < T ? v4[QKV(b, t, 2, h)] : float4(0.0f);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint pass = 0; pass < 2; ++pass) {
@@ -41,13 +43,25 @@ FORWARD = r"""
         const uint first = i + 1 > WINDOW ? i + 1 - WINDOW : 0;
         const float4 qi = q4[QKV(b, i, 0, h)];
         float peak = -INFINITY;
-        for (uint j = first; j <= i; ++j) peak = max(peak, dot(qi, keys[j]));
         float sum = 0.0f;
         float4 acc = 0.0f;
-        for (uint j = first; j <= i; ++j) {
-            const float p = fast::exp(dot(qi, keys[j]) - peak);
-            sum += p;
-            acc = fma(values[j], p, acc);
+        for (uint j0 = first; j0 <= i; j0 += 8) {
+            float score[8];
+            float chunk_max = -INFINITY;
+            for (uint u = 0; u < 8; ++u) {
+                score[u] = j0 + u <= i ? dot(qi, keys[j0 + u]) : -INFINITY;
+                chunk_max = max(chunk_max, score[u]);
+            }
+            const float next = max(peak, chunk_max);
+            const float rescale = fast::exp(peak - next);
+            sum *= rescale;
+            acc *= rescale;
+            peak = next;
+            for (uint u = 0; u < 8; ++u) {
+                const float p = fast::exp(score[u] - next);
+                sum += p;
+                acc = fma(values[j0 + u], p, acc);
+            }
         }
         reinterpret_cast<device float4*>(y)[AT(b, i, h)] = acc / sum;
         lse[AT(b, i, h)] = peak + log(sum);

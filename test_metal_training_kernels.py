@@ -114,5 +114,27 @@ class MetalTrainingKernelsTest(unittest.TestCase):
                 self.assertLess(error, 0.002)
 
 
+    def test_fused_clip_and_adamw_matches_mlx(self):
+        import mlx.optimizers as optim
+        from mlx.utils import tree_flatten, tree_map
+        from metal_optimizer import clip_and_adamw
+
+        # Tensors of very different sizes, including tiny constant-buffer ones.
+        params = {"w": mx.random.normal((4, 128, 64)), "b": mx.random.normal((4,)),
+                  "layers": [mx.random.normal((300,)), mx.random.normal((64, 64))]}
+        grads = [tree_map(lambda p: (0.5 + k) * mx.random.normal(p.shape), params) for k in range(5)]
+        for clip, bias_correction in ((1e9, True), (1.0, True), (1.0, False)):
+            with self.subTest(clip=clip, bias_correction=bias_correction):
+                expected = actual = params
+                reference = optim.AdamW(learning_rate=1e-2, weight_decay=0.05, bias_correction=bias_correction)
+                fused = optim.AdamW(learning_rate=1e-2, weight_decay=0.05, bias_correction=bias_correction)
+                for step, g in enumerate(grads):
+                    reference.learning_rate = fused.learning_rate = 1e-2 * (step + 1) / 5
+                    expected = reference.apply_gradients(optim.clip_grad_norm(g, clip)[0], expected)
+                    actual = clip_and_adamw(fused, g, actual, clip)
+                for (name, want), (_, got) in zip(tree_flatten(expected), tree_flatten(actual), strict=True):
+                    self.assertLess(mx.abs(got - want).max().item(), 1e-5, name)
+                self.assertEqual(fused.step.item(), reference.step.item())
+
 if __name__ == "__main__":
     unittest.main()

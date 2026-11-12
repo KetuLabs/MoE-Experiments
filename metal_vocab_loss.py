@@ -94,21 +94,22 @@ _FUSED = r"""
     // As in FlashAttention, each row keeps a running maximum m, the sum
     // s = sum exp(l - m), and acc = sum exp(l - m) * w, rescaled when m
     // grows. The host merges chunks, so backward never recomputes logits.
-    // Each SIMD group is an independent
-    // worker over its own vocabulary chunk for the threadgroup's 16 rows. The
-    // logits stay in the matrix unit's cooperative tensor: masking, the row
-    // maximum, exp, and the row sum run there, with reduce_rows for the
-    // reductions. Only BF16 probabilities go to threadgroup memory, as the
-    // left operand of the gradient matmul.
+    //
+    // Each SIMD group is an independent worker over its own vocabulary chunk
+    // for the threadgroup's 16 rows. Everything per element stays in the
+    // matrix unit's registers: the logits, masking, exp, and the row
+    // reductions. The BF16 probabilities feed the gradient matmul directly as
+    // its left input, so only 16 per-row statistics use threadgroup memory.
     constexpr int M = 16;
+    constexpr int CAP = M * C / 16;   // room for each lane's M * C / 32 elements
+    constexpr int ACAP = M * 64 / 16;
     const uint sg = simdgroup_index_in_threadgroup;
     const uint lane = thread_index_in_simdgroup;
     const uint row_tile = threadgroup_position_in_grid.x;
     const uint chunk = threadgroup_position_in_grid.y * 4 + sg;
-    threadgroup bfloat probs_all[4][M * C];
+    const int base = int(chunk * CHUNK);
     threadgroup float state_all[4][5][M];
     threadgroup uint labels[M];
-    threadgroup bfloat* probs = probs_all[sg];
     threadgroup float* m = state_all[sg][0];
     threadgroup float* s = state_all[sg][1];
     threadgroup float* value = state_all[sg][2];
@@ -127,10 +128,8 @@ _FUSED = r"""
 
     auto xa = Matrix<device bfloat>(const_cast<device bfloat*>(x) + row_tile * M * 64, dextents<int, 2>(64, M));
     auto wa = Matrix<device bfloat>(const_cast<device bfloat*>(weight) + chunk * CHUNK * 64, dextents<int, 2>(64, CHUNK));
-    auto pa = Matrix<threadgroup bfloat>(probs, dextents<int, 2>(C, M));
     auto x_tile = xa.slice(0, 0);
     auto w_first = wa.slice(0, 0);
-    auto p_tile = pa.slice(0, 0);
     constexpr auto logit_desc = matmul2d_descriptor(M, C, 64, false, true);
     matmul2d<logit_desc, execution_simdgroup> logit_op;
     constexpr auto grad_desc = matmul2d_descriptor(M, 64, C, false, false, true,
@@ -138,26 +137,44 @@ _FUSED = r"""
     matmul2d<grad_desc, execution_simdgroup> grad_op;
     using XT = metal::remove_addrspace_t<decltype(x_tile)>;
     using WT = metal::remove_addrspace_t<decltype(w_first)>;
-    using PT = metal::remove_addrspace_t<decltype(p_tile)>;
     auto logits = logit_op.template get_destination_cooperative_tensor<XT, WT, float>();
+    auto probs = logit_op.template get_destination_cooperative_tensor<XT, WT, bfloat>();
     auto rows = logit_op.template get_row_reduction_destination_cooperative_tensor<XT, WT, float>();
+    using PT = metal::remove_addrspace_t<decltype(grad_op.template get_left_input_cooperative_tensor<bfloat, bfloat, float>(probs))>;
     auto acc = grad_op.template get_destination_cooperative_tensor<PT, WT, float>();
+
+    // The element layout is the same for every tile, so look it up once.
+    ushort erow[CAP];
+    ushort ecol[CAP];
+    int etarget[CAP];   // tile * C at which this element is its row's target
+    for (uint16_t i = 0; i < logits.get_capacity(); ++i) {
+        if (!logits.is_valid_element(i)) continue;
+        auto at = logits.get_multidimensional_index(i);
+        erow[i] = at[1];
+        ecol[i] = at[0];
+        etarget[i] = int(labels[at[1]]) - base - int(at[0]);
+    }
+    ushort arow[ACAP];
     for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
-        if (acc.is_valid_element(i)) acc[i] = 0.0f;
+        if (acc.is_valid_element(i)) {
+            arow[i] = acc.get_multidimensional_index(i)[1];
+            acc[i] = 0.0f;
+        }
     }
 
     for (uint tile = 0; tile < CHUNK / C; ++tile) {
         const uint offset = chunk * CHUNK + tile * C;
         if (offset >= VOCAB) break;
+        const bool partial = offset + C > VOCAB;
+        const int start = int(tile * C);
         auto w_tile = wa.slice(0, tile * C);
         logit_op.run(x_tile, w_tile, logits);
         for (uint16_t i = 0; i < logits.get_capacity(); ++i) {
             if (!logits.is_valid_element(i)) continue;
-            auto at = logits.get_multidimensional_index(i);
-            const uint col = offset + at[0];
-            const float l = col < VOCAB ? float(bfloat(logits[i])) : -INFINITY;
+            float l = float(bfloat(logits[i]));
+            if (partial && offset + ecol[i] >= VOCAB) l = -INFINITY;
             logits[i] = l;
-            if (col == labels[at[1]]) value[at[1]] = l;
+            if (etarget[i] == start) value[erow[i]] = l;
         }
         reduce_rows(logits, rows, reduction_operation::max, -INFINITY);
         for (uint16_t i = 0; i < rows.get_capacity(); ++i) {
@@ -172,14 +189,15 @@ _FUSED = r"""
         simdgroup_barrier(mem_flags::mem_threadgroup);
         for (uint16_t i = 0; i < logits.get_capacity(); ++i) {
             if (!logits.is_valid_element(i)) continue;
-            auto at = logits.get_multidimensional_index(i);
-            const float p = fast::exp(logits[i] - m[at[1]]);
+            const float p = fast::exp(logits[i] - m[erow[i]]);
             logits[i] = p;
-            probs[at[1] * C + at[0]] = bfloat(p);
+            probs[i] = bfloat(p);
         }
         for (uint16_t i = 0; i < acc.get_capacity(); ++i) {
-            if (acc.is_valid_element(i)) acc[i] *= scale[acc.get_multidimensional_index(i)[1]];
+            if (acc.is_valid_element(i)) acc[i] *= scale[arow[i]];
         }
+        auto left = grad_op.template get_left_input_cooperative_tensor<bfloat, bfloat, float>(probs);
+        grad_op.run(left, w_tile, acc);
         reduce_rows(logits, rows, reduction_operation::sum, 0.0f);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         for (uint16_t i = 0; i < rows.get_capacity(); ++i) {
@@ -187,7 +205,6 @@ _FUSED = r"""
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (lane < M) s[lane] = s[lane] * scale[lane] + reduced[lane];
-        grad_op.run(p_tile, w_tile, acc);
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
     const uint valid_rows = min(uint(M), uint(ROWS) - row_tile * M);
@@ -220,10 +237,10 @@ def supports_tiled_loss():
 _EVAL_CHUNK = 1024
 # The training kernel runs one SIMD-group worker per vocabulary chunk. The
 # vocabulary is split into _SIMD_CHUNKS equal chunks (four per threadgroup),
-# so each worker has similar work for any vocabulary size. On an M5 Pro, 16
-# chunks of 32-column tiles measured fastest; 128-column tiles spill the
-# cooperative tensors out of registers.
-_SIMD_CHUNKS = 16
+# so each worker has similar work for any vocabulary size. On an M5 Pro, 8
+# chunks of 32-column tiles measured fastest; 16- and 64-column tiles and 16
+# or more chunks were slower.
+_SIMD_CHUNKS = 8
 _SIMD_TILE = 32
 
 
