@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from train import DATA_DIR, documents
+from data import documents
 
 CONTEXT_LENGTH = 256
 
@@ -18,7 +18,7 @@ CONTEXT_LENGTH = 256
 def load_documents(name, limit):
     """Documents from data/<name>.txt, e.g. "TinyStories-valid" or "python"."""
     # The first TinyStories-valid story is a fragment; dropping the first document everywhere is harmless.
-    return list(islice(documents(DATA_DIR / f"{name}.txt"), 1, limit + 1))
+    return list(islice(documents(name), 1, limit + 1))
 
 
 def encode(docs, tokenizer, **options):
