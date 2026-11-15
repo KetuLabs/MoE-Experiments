@@ -19,7 +19,7 @@ def batches(docs, tokenizer, batch_size, context_length=CONTEXT_LENGTH):
         yield batch
 
 
-def train(model, tokenizer, docs, steps, batch_size=16, learning_rate=1e-3, experts_only=True, log_every=50):
+def train(model, tokenizer, docs, steps, batch_size=16, learning_rate=1e-3, experts_only=True, log_every=250):
     """Train on `steps` batches of `docs`. experts_only freezes everything but the MoE layers.
 
     Returns the training loss of every step.
