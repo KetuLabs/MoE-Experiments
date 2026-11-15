@@ -1,14 +1,31 @@
-"""Download small text samples from other domains: `uv run download_data.py`.
+"""Read the text corpora in data/, and download the extra domains with `uv run data.py`.
 
-Each domain becomes data/<name>.txt in the TinyStories layout: documents separated
-by a line holding <|endoftext|>.
+Every file is data/<name>.txt in the TinyStories layout: documents separated by a line
+holding <|endoftext|>. Reading needs only the standard library; downloading needs `datasets`.
 """
 
 from pathlib import Path
 
-from datasets import load_dataset
-
 DATA_DIR = Path(__file__).with_name("data")
+
+
+def documents(path):
+    """Yield the documents of a text file whose documents end with an <|endoftext|> line."""
+    lines = []
+    with path.open(encoding="utf-8") as source:
+        for line in source:
+            if line.strip() == "<|endoftext|>":
+                story = "".join(lines).strip()
+                lines.clear()
+                if story:
+                    yield story
+            else:
+                lines.append(line)
+
+
+def stories(split):
+    yield from documents(DATA_DIR / f"TinyStories-{split}.txt")
+
 # name -> (dataset, config, function from a row to its text, MB to keep or None for everything)
 DOMAINS = {
     # The full corpus is ~50 GB of text, so keep 1 GB.
@@ -20,6 +37,8 @@ DOMAINS = {
 
 
 def download(name, dataset, config, get_text, max_mb):
+    from datasets import load_dataset
+
     path = DATA_DIR / f"{name}.txt"
     rows = load_dataset(dataset, config, split="train", streaming=True)
     rows = rows.shuffle(seed=0, buffer_size=10_000)

@@ -1,4 +1,5 @@
 /data/
-/tinystories_moe.pt
 /tinystories_moe_frozen.pt
 /tinystories_moe_hybrid.pt
+__pycache__/
+/tinystories_moe_f.pt

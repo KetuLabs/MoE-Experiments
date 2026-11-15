@@ -5,8 +5,12 @@ Shapes used throughout:
     N = B * T tokens, E = number of experts, k = experts per token.
 """
 
+from pathlib import Path
+
 import torch
 import torch.nn as nn
+
+CHECKPOINT_PATH = Path(__file__).with_name("tinystories_moe.pt")
 
 
 class Expert(nn.Module):
@@ -197,3 +201,23 @@ def check_mixture(mixture, x, atol=1e-6):
 
 def count_parameters(module):
     return sum(p.numel() for p in module.parameters())
+
+
+def save_checkpoint(model, moe, tokenizer_name, path=CHECKPOINT_PATH):
+    """Save the weights with what's needed to rebuild the model: its config and MoE settings."""
+    torch.save(
+        dict(weights=model.state_dict(), config=model.config.to_dict(), moe=moe, tokenizer=tokenizer_name),
+        path,
+    )
+    print(f"Saved {path}")
+
+
+def load_checkpoint(path=CHECKPOINT_PATH):
+    """Rebuild a GPT-Neo MoE saved by save_checkpoint. Returns (model, tokenizer)."""
+    from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
+
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    model = GPTNeoForCausalLM(GPTNeoConfig.from_dict(checkpoint["config"]))
+    replace_mlps(model, **checkpoint["moe"])
+    model.load_state_dict(checkpoint["weights"])
+    return model.eval(), AutoTokenizer.from_pretrained(checkpoint["tokenizer"])

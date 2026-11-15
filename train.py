@@ -1,7 +1,6 @@
 """Train the GPT-Neo MoE on TinyStories with `uv run train.py`."""
 
 from itertools import batched, islice
-from pathlib import Path
 from random import Random
 from time import perf_counter
 
@@ -9,7 +8,8 @@ import torch
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
 
-from moe import Mixture, replace_mlps
+from data import DATA_DIR, stories
+from moe import Mixture, replace_mlps, save_checkpoint
 
 MODEL_NAME = "roneneldan/TinyStories-1M"
 TOKENIZER_NAME = "EleutherAI/gpt-neo-125M"
@@ -26,28 +26,6 @@ LOG_EVERY = 50
 BACKEND = "torch"  # CUDA options are "triton", "triton_graphed" and "triton_packed".
 SEED = 0
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-DATA_DIR = Path(__file__).with_name("data")
-CHECKPOINT_PATH = Path(__file__).with_name("tinystories_moe.pt")
-
-
-def documents(path):
-    """Yield the documents of a text file whose documents end with an <|endoftext|> line."""
-    lines = []
-    with path.open(encoding="utf-8") as source:
-        for line in source:
-            if line.strip() == "<|endoftext|>":
-                story = "".join(lines).strip()
-                lines.clear()
-                if story:
-                    yield story
-            else:
-                lines.append(line)
-
-
-def stories(split):
-    yield from documents(DATA_DIR / f"TinyStories-{split}.txt")
-
 
 def batches(split, samples, tokenizer, batch_size, context_length):
     rows = stories(split)
@@ -236,7 +214,7 @@ def fit_hybrid(
     batch_size=BATCH_SIZE, context_length=CONTEXT_LENGTH, unfrozen_fraction=0.05,
     frozen_learning_rate=LEARNING_RATE, unfrozen_learning_rate=3e-5,
     frozen_eval_every=2_000, unfrozen_eval_every=200, balance_weight=0.01,
-    frozen_checkpoint="tinystories_moe_frozen.pt", checkpoint="tinystories_moe_hybrid.pt",
+    frozen_checkpoint="tinystories_moe_frozen.pt", checkpoint="tinystories_moe.pt",
 ):
     """Run a packed experts-only pass followed by full-model tuning on a shuffled subset.
 
@@ -302,22 +280,6 @@ def plot_losses(history, unfreeze_step=None):
     ax.grid(alpha=0.25)
     ax.legend(frameon=False)
     plt.show()
-
-
-def save_checkpoint(model, moe, tokenizer_name, path=CHECKPOINT_PATH):
-    torch.save(
-        dict(weights=model.state_dict(), config=model.config.to_dict(), moe=moe, tokenizer=tokenizer_name),
-        path,
-    )
-    print(f"Saved {path}")
-
-
-def load_checkpoint(path=CHECKPOINT_PATH):
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    model = GPTNeoForCausalLM(GPTNeoConfig.from_dict(checkpoint["config"]))
-    replace_mlps(model, **checkpoint["moe"])
-    model.load_state_dict(checkpoint["weights"])
-    return model.eval(), AutoTokenizer.from_pretrained(checkpoint["tokenizer"])
 
 
 def main():

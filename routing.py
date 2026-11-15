@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from train import DATA_DIR, documents
+from data import DATA_DIR, documents
 
 CONTEXT_LENGTH = 256
 
