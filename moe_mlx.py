@@ -161,14 +161,40 @@ class TinyStoriesMoE(nn.Module):
         for block in self.h:
             block.mlp.unfreeze()
 
-    def features(self, ids):
+    def embed(self, ids):
+        """Token plus position embeddings, and the sliding-window mask if needed."""
         length = ids.shape[1]
         positions = mx.arange(length)
-        x = self.wte(ids) + self.wpe(positions)
         local_mask = None
         if length > self.config["window_size"]:
             distance = positions[:, None] - positions[None, :]
             local_mask = (distance >= 0) & (distance < self.config["window_size"])
+        return self.wte(ids) + self.wpe(positions), local_mask
+
+    def layer_errors(self, ids, dense_mlps):
+        """Per-layer squared error of the experts against the dense teacher MLPs.
+
+        The frozen backbone runs with the dense MLPs, so every layer's input
+        matches the pretrained model. The experts and the teacher MLP see the
+        same input, and both are constants, so no gradient crosses layers.
+        (Feeding the experts' own outputs forward instead gave clearly worse
+        held-out loss.) Returns the squared errors divided by the target
+        energy, and the balance losses.
+        """
+        x, local_mask = self.embed(ids)
+        errors, balances = [], []
+        for block, (up, up_bias, down, down_bias) in zip(self.h, dense_mlps, strict=True):
+            x = mx.stop_gradient(x + block.attn(block.ln_1(x), local_mask))
+            features = block.ln_2(x)
+            target = mx.stop_gradient(nn.gelu_approx(features @ up.T + up_bias) @ down.T + down_bias)
+            output, balance, _ = block.mlp(features)
+            errors.append((output - target).square().mean() / (target.square().mean() + 1e-6))
+            balances.append(balance)
+            x = x + target
+        return mx.stack(errors), mx.stack(balances)
+
+    def features(self, ids):
+        x, local_mask = self.embed(ids)
         balances, counts = [], []
         for block in self.h:
             x, balance, selected = block(x, local_mask)
@@ -176,27 +202,33 @@ class TinyStoriesMoE(nn.Module):
             counts.append(selected)
         return self.ln_f(x), mx.stack(balances).mean(), counts
 
-    def project(self, x):
+    def project(self, x, weight=None):
+        weight = self.wte.weight if weight is None else weight
         if self.bf16_head:
-            return x.astype(mx.bfloat16) @ self.wte.weight.astype(mx.bfloat16).T
-        return self.wte.as_linear(x)
+            return x.astype(mx.bfloat16) @ weight.astype(mx.bfloat16).T
+        return x @ weight.T
 
-    def loss_terms(self, ids, target_indices=None, *, with_grad=True):
+    def loss_terms(self, ids, target_indices=None, *, with_grad=True, vocab=None):
         """Return mean CE, balance loss, and expert counts.
 
         ``with_grad=False`` selects the cheaper loss-only head kernel for
         evaluation. Its value is the same, but it does not support gradients.
+        ``vocab=(token_ids, remap)`` restricts the softmax to ``token_ids``;
+        ``remap`` maps each full-vocabulary label to its index in that list.
         """
         x, balance, counts = self.features(ids)
         hidden = x[:, :-1].reshape(-1, x.shape[-1])
         labels = ids[:, 1:].flatten()
         if target_indices is not None:
             hidden, labels = hidden[target_indices], labels[target_indices]
+        weight = self.wte.weight
+        if vocab is not None:
+            token_ids, remap = vocab
+            weight, labels = weight[token_ids], remap[labels]
         if self.metal_loss and self.bf16_head and hidden.shape[1] == 64 and 2048 <= hidden.shape[0] <= 8192:
-            losses = tiled_cross_entropy(hidden, self.wte.weight.astype(mx.bfloat16), labels,
-                                         with_grad=with_grad)
+            losses = tiled_cross_entropy(hidden, weight.astype(mx.bfloat16), labels, with_grad=with_grad)
         else:
-            losses = mx.fast.cross_entropy(self.project(hidden), labels)
+            losses = mx.fast.cross_entropy(self.project(hidden, weight), labels)
         return losses.mean(), balance, counts
 
     def generate(self, ids, new_tokens):
@@ -271,6 +303,19 @@ def from_torch(checkpoint=None, *, top_k=2, bf16_head=True, experts_per_layer=No
                            metal_attention, metal_routing, metal_loss)
     import_torch_weights(model, state, backbone_only=checkpoint is None)
     return model
+
+
+def dense_teacher_mlps(model_id=MODEL_ID):
+    """Load the pretrained dense MLP weights, one (up, up bias, down, down bias) per layer."""
+    from transformers import AutoModelForCausalLM
+
+    state = AutoModelForCausalLM.from_pretrained(model_id).state_dict()
+    layers = sorted({int(key.split(".")[2]) for key in state if key.startswith("transformer.h.")})
+    weights = [tuple(mx.array(state[f"transformer.h.{layer}.mlp.{name}"].detach().cpu().float().numpy())
+                     for name in ("c_fc.weight", "c_fc.bias", "c_proj.weight", "c_proj.bias"))
+               for layer in layers]
+    mx.eval(weights)
+    return weights
 
 
 def save_checkpoint(model, path):

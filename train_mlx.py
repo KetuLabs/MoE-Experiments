@@ -20,7 +20,8 @@ from mlx.utils import tree_flatten
 from tokenizers import Tokenizer
 
 from metal_optimizer import clip_and_adamw, supports_fused_adamw
-from moe_mlx import TOKENIZER_ID, from_torch, load_checkpoint, save_checkpoint
+from muon import MuonWithAdamW
+from moe_mlx import TOKENIZER_ID, dense_teacher_mlps, from_torch, load_checkpoint, save_checkpoint
 
 END_OF_STORY = "<|endoftext|>"
 
@@ -131,11 +132,12 @@ def prepare_data(train_file, val_file, tokenizer, block_size, cache_dir, *, text
     return train, val
 
 
-def batches(blocks, batch_size, seed):
+def batches(blocks, batch_size, seed, *, include_partial_batch=False):
     rng = np.random.default_rng(seed)
     while True:
         order = rng.permutation(len(blocks))
-        for start in range(0, len(order) - batch_size + 1, batch_size):
+        stop = len(order) if include_partial_batch else len(order) - batch_size + 1
+        for start in range(0, stop, batch_size):
             yield mx.array(blocks[order[start:start + batch_size]].astype(np.int32))
 
 
@@ -153,11 +155,124 @@ def evaluate(model, blocks, batch_size, max_batches=50):
     return total / tokens, [counts / counts.sum() for counts in totals]
 
 
+def observed_vocabulary(blocks, vocab_size, chunk=1 << 24):
+    """Return the sorted token IDs that occur in ``blocks`` and a full-vocabulary remap."""
+    flat = np.asarray(blocks).reshape(-1)
+    seen = np.zeros(vocab_size, dtype=bool)
+    for start in range(0, flat.size, chunk):
+        seen[np.unique(flat[start:start + chunk])] = True
+    token_ids = np.flatnonzero(seen)
+    remap = np.zeros(vocab_size, dtype=np.int32)
+    remap[token_ids] = np.arange(token_ids.size, dtype=np.int32)
+    return mx.array(token_ids.astype(np.int32)), mx.array(remap)
+
+
+def _learning_rate(step, steps, peak, warmup, decay_start):
+    """Linear warmup, a plateau, then cosine decay over the last ``1 - decay_start``."""
+    decay_fraction = max(0.0, (step / steps - decay_start) / (1 - decay_start))
+    return peak * min((step + 1) / warmup, 0.5 * (1 + math.cos(math.pi * decay_fraction)))
+
+
+def _default_warmup(steps, warmup_steps):
+    return max(1, min(200, steps // 10)) if warmup_steps is None else max(1, warmup_steps)
+
+
+def _make_optimizer(name, model, lr, weight_decay):
+    if name == "adamw":
+        optimizer = optim.AdamW(learning_rate=lr, weight_decay=weight_decay, bias_correction=True)
+        optimizer.init(model.trainable_parameters())
+        return optimizer
+    if name == "muon":
+        return MuonWithAdamW(model.trainable_parameters(), lr, weight_decay)
+    raise ValueError(f"Unknown optimizer {name!r}; use 'adamw' or 'muon'.")
+
+
+def _make_update(model, objective, optimizer, clip_norm, fused_optimizer, compile_step):
+    """Return a clipped AdamW step on ``objective`` and the state it changes.
+
+    ``objective`` returns the loss to minimize followed by values to report;
+    the step returns those values.
+    """
+    value_and_grad = nn.value_and_grad(model, objective)
+    fused = (fused_optimizer and isinstance(optimizer, optim.AdamW)
+             and supports_fused_adamw(optimizer, model.trainable_parameters()))
+
+    def update(*args):
+        (_, *reported), grads = value_and_grad(*args)
+        if fused:
+            # Same math as clip_grad_norm plus AdamW, in a few Metal kernels.
+            model.update(clip_and_adamw(optimizer, grads, model.trainable_parameters(), clip_norm))
+        else:
+            grads, _ = optim.clip_grad_norm(grads, clip_norm)
+            model.update(optimizer.apply_gradients(grads, model.trainable_parameters()))
+        return tuple(reported)
+
+    state = [model.state, optimizer.state]
+    if compile_step:
+        update = mx.compile(update, inputs=state, outputs=state)
+    return update, state
+
+
+def calibrate(model, train_blocks, dense_mlps, *, steps, batch_size=16, lr=1e-2, warmup_steps=None,
+              decay_start=0.0, aux_weight=1.0, weight_decay=0.01, clip_norm=1.0, seed=0,
+              queue_depth=8, log_every=400, optimizer="muon", compile_step=True,
+              fused_optimizer=True):
+    """Fit fresh routers and experts to the dense teacher's MLPs, layer by layer.
+
+    The frozen backbone runs with the dense MLPs, so every layer's input is
+    the one the pretrained model produces. Each layer's experts regress onto
+    the dense MLP output for that input, using squared error divided by the
+    output energy, plus the load-balancing term. No vocabulary projection
+    runs and no gradient crosses layers, so an update costs a fraction of a
+    language-model step. Batches stream from ``train_blocks``. The learning
+    rate warms up, then cosine-decays from ``decay_start``. The regression
+    signal is strong, so the load-balancing weight is much larger than in
+    language-model training; at 0.01, half the experts in most layers went
+    unused. Returns
+    ``(update, objective)`` pairs logged during the run.
+    """
+    if steps < 1 or len(train_blocks) < batch_size:
+        raise ValueError("Calibration requires positive steps and at least one complete batch.")
+    if queue_depth < 1 or not 0 <= decay_start < 1:
+        raise ValueError("Queue depth must be positive and decay start must be in [0, 1).")
+    if len(dense_mlps) != len(model.h):
+        raise ValueError("Supply one dense teacher MLP per layer.")
+    optimizer = _make_optimizer(optimizer, model, lr, weight_decay)
+
+    def objective(ids):
+        errors, balances = model.layer_errors(ids, dense_mlps)
+        error, balance = errors.mean(), balances.mean()
+        return error + aux_weight * balance, error, balance
+
+    update, state = _make_update(model, objective, optimizer, clip_norm, fused_optimizer, compile_step)
+    warmup = _default_warmup(steps, warmup_steps)
+    stream = batches(train_blocks, batch_size, seed)
+    history = []
+    start = time.perf_counter()
+    for step in range(steps):
+        optimizer.learning_rate = _learning_rate(step, steps, lr, warmup, decay_start)
+        error, balance = update(next(stream))
+        completed = step + 1
+        log = completed % log_every == 0 or completed == steps
+        if not log and completed % queue_depth:
+            mx.async_eval(*state, error, balance)
+            continue
+        mx.eval(*state, error, balance)
+        if log:
+            history.append((completed, error.item()))
+            print(f"Calibration {completed:,} | relative MLP error {error.item():.4f} | "
+                  f"aux {balance.item():.4f}", flush=True)
+    print(f"Calibrated {steps:,} updates in {time.perf_counter() - start:.1f} s", flush=True)
+    return history
+
+
 def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
           aux_weight=0.01, eval_every=None, eval_batches=50, seed=0, compile_step=True,
           queue_depth=1, decay_start=0.0, sample_fraction=1.0, sample_until=0.0,
-          warmup_steps=None, weight_decay=0.01, clip_norm=1.0, fused_optimizer=True):
-    steps_per_epoch = len(train_blocks) // batch_size
+          warmup_steps=None, weight_decay=0.01, clip_norm=1.0, optimizer="muon", fused_optimizer=True,
+          observed_vocab=False, include_partial_batch=False):
+    steps_per_epoch, remainder = divmod(len(train_blocks), batch_size)
+    steps_per_epoch += int(include_partial_batch and remainder > 0)
     if steps < 1 or steps_per_epoch < 1:
         raise ValueError("Training requires positive steps and at least one complete batch.")
     if queue_depth < 1 or not 0 <= decay_start < 1:
@@ -167,30 +282,21 @@ def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
     if warmup_steps is not None and warmup_steps < 0:
         raise ValueError("Warmup steps must be nonnegative.")
     eval_every = eval_every or max(1, steps_per_epoch // 10)
-    optimizer = optim.AdamW(learning_rate=lr, weight_decay=weight_decay, bias_correction=True)
-    optimizer.init(model.trainable_parameters())
+    optimizer = _make_optimizer(optimizer, model, lr, weight_decay)
+
+    vocab = None
+    if observed_vocab:
+        # Training labels never leave this set, so the softmax skips the rest.
+        # Validation still scores the full vocabulary.
+        vocab = observed_vocabulary(train_blocks, model.config["vocab_size"])
+        print(f"Training softmax over the {vocab[0].size:,} observed tokens of "
+              f"{model.config['vocab_size']:,}")
 
     def objective(ids, indices):
-        ce, balance, _ = model.loss_terms(ids, indices if indices.size else None)
+        ce, balance, _ = model.loss_terms(ids, indices if indices.size else None, vocab=vocab)
         return ce + aux_weight * balance, ce, balance
 
-    value_and_grad = nn.value_and_grad(model, objective)
-
-    fused = fused_optimizer and supports_fused_adamw(optimizer, model.trainable_parameters())
-
-    def update(ids, indices):
-        (_, ce, balance), grads = value_and_grad(ids, indices)
-        if fused:
-            # Same math as clip_grad_norm plus AdamW, in a few Metal kernels.
-            model.update(clip_and_adamw(optimizer, grads, model.trainable_parameters(), clip_norm))
-        else:
-            grads, _ = optim.clip_grad_norm(grads, clip_norm)
-            optimizer.update(model, grads)
-        return ce, balance
-
-    state = [model.state, optimizer.state]
-    if compile_step:
-        update = mx.compile(update, inputs=state, outputs=state)
+    update, state = _make_update(model, objective, optimizer, clip_norm, fused_optimizer, compile_step)
 
     def validate(step):
         loss, shares = evaluate(model, val_blocks, batch_size, eval_batches)
@@ -202,7 +308,7 @@ def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
     param_count = sum(value.size for _, value in tree_flatten(model.trainable_parameters()))
     print(f"Trainable parameters: {param_count:,} | steps per epoch: {steps_per_epoch:,}")
     validate(0)
-    warmup = max(1, min(200, steps // 10)) if warmup_steps is None else max(1, warmup_steps)
+    warmup = _default_warmup(steps, warmup_steps)
     tokens_per_step = batch_size * train_blocks.shape[1]
     target_count = tokens_per_step - batch_size
     sample_steps = int(steps * sample_until) if sample_fraction < 1 else 0
@@ -216,21 +322,21 @@ def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
                  for phase in range(phases)]
         mx.eval(masks)
         print(f"Loss sampling: {kept:,}/{target_count:,} positions through step {sample_steps:,}.")
-    stream = batches(train_blocks, batch_size, seed)
+    stream = batches(train_blocks, batch_size, seed, include_partial_batch=include_partial_batch)
     timing_warmup = min(max(5, queue_depth), steps - 1)
     pending = 0
+    timed_tokens = 0
     elapsed = 0.0
     start = time.perf_counter()
     for step in range(steps):
         ids = next(stream)
-        decay_fraction = max(0.0, (step / steps - decay_start) / (1 - decay_start))
-        optimizer.learning_rate = lr * min(
-            (step + 1) / warmup, 0.5 * (1 + math.cos(math.pi * decay_fraction))
-        )
-        indices = masks[step % len(masks)] if step < sample_steps else full
+        optimizer.learning_rate = _learning_rate(step, steps, lr, warmup, decay_start)
+        indices = masks[step % len(masks)] if step < sample_steps and ids.shape[0] == batch_size else full
         ce, balance = update(ids, indices)
         pending += 1
         completed = step + 1
+        if completed > timing_warmup:
+            timed_tokens += ids.size
         log = completed % 50 == 0
         check = completed % eval_every == 0 or completed == steps
         if pending < queue_depth and not (log or check or completed == timing_warmup):
@@ -248,7 +354,7 @@ def train(model, train_blocks, val_blocks, *, steps, batch_size=16, lr=3e-4,
 
     measured = steps - timing_warmup
     sec_per_step = elapsed / measured
-    print(f"{1000 * sec_per_step:.2f} ms/step | {tokens_per_step / sec_per_step:,.0f} tokens/s "
+    print(f"{1000 * sec_per_step:.2f} ms/step | {timed_tokens / elapsed:,.0f} tokens/s "
           f"({measured:,} timed steps, validation excluded)", flush=True)
     return history
 
@@ -271,6 +377,13 @@ def main():
     parser.add_argument("--eval-batches", type=int, default=50)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--calibration-steps", type=int, default=3200,
+                        help="Dense-teacher calibration updates for fresh experts (0 skips; checkpoints skip).")
+    parser.add_argument("--calibration-lr", type=float, default=1e-2)
+    parser.add_argument("--optimizer", choices=["muon", "adamw"], default="muon",
+                        help="Muon for expert matrices with AdamW for the rest, or AdamW throughout.")
+    parser.add_argument("--observed-vocab", action="store_true",
+                        help="Train the softmax over tokens that occur in the training data only.")
     parser.add_argument("--top-k", type=int, default=2, help="Top-k for a fresh model or .pt import.")
     parser.add_argument("--fp32-head", action="store_true")
     parser.add_argument("--metal-attention", action=argparse.BooleanOptionalAction, default=True,
@@ -283,6 +396,8 @@ def main():
                         help="Compile the training step with MLX (enabled by default).")
     parser.add_argument("--generate", metavar="PROMPT", help="Generate a short sample after training.")
     args = parser.parse_args()
+    if args.calibration_steps < 0 or not math.isfinite(args.calibration_lr) or args.calibration_lr <= 0:
+        parser.error("--calibration-steps must be nonnegative and --calibration-lr finite and positive")
     for name in ("batch_size", "eval_batches", "steps", "epochs", "eval_every"):
         value = getattr(args, name)
         if value is not None and value < 1:
@@ -310,8 +425,13 @@ def main():
     train_file = args.train_file or (default_train if default_train.is_file() else None)
     train_blocks, val_blocks = prepare_data(train_file, args.val_file, tokenizer, args.block_size, args.cache_dir)
     steps = args.epochs * (len(train_blocks) // args.batch_size) if args.epochs else args.steps or 2000
+    if args.calibration_steps and not (args.from_mlx or args.from_pytorch):
+        calibrate(model, train_blocks, dense_teacher_mlps(), steps=args.calibration_steps,
+                  batch_size=args.batch_size, lr=args.calibration_lr, seed=args.seed + 1,
+                  optimizer=args.optimizer, compile_step=args.compile)
     train(model, train_blocks, val_blocks, steps=steps, batch_size=args.batch_size, lr=args.lr,
-          eval_every=args.eval_every, eval_batches=args.eval_batches, seed=args.seed, compile_step=args.compile)
+          eval_every=args.eval_every, eval_batches=args.eval_batches, seed=args.seed, compile_step=args.compile,
+          optimizer=args.optimizer, observed_vocab=args.observed_vocab)
     save_checkpoint(model, args.output)
     print(f"Saved {args.output}")
     if args.generate:

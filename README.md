@@ -24,6 +24,8 @@ Use `--from-pytorch moe_stage1.pt` to import the notebook's trained weights, or 
 
 For a full-precision comparison with PyTorch, also set `MLX_ENABLE_TF32=0` before starting Python.
 
+For a fresh model, training starts with dense-teacher calibration: each layer's experts regress onto the pretrained dense MLP output for the same input, with no vocabulary projection and no gradient across layers. The expert weight matrices then train with Muon, and the other trainable parameters with AdamW. Calibration uses a load-balancing weight of 1.0, because at 0.01 half the experts in most layers went unused. On the 1,600-update benchmark this lowered final held-out loss from 3.54 to 2.31. Use `--calibration-steps` (default 3,200; 0 skips), `--optimizer adamw`, and `--observed-vocab` (softmax over tokens seen in training) to change this.
+
 Training uses custom Metal attention for four-channel FP32 heads at sequence lengths from 128 to 512. The kernels handle causal and sliding-window attention and compute gradients for the query, key, and value inputs. Pass `--no-metal-attention` in the terminal to use stock MLX attention. Other shapes use stock MLX automatically.
 
 The default trainer also uses custom dispatch for four FP32 experts with top-2 routing, 64-wide activations, and 1,024–8,192 tokens per batch, plus fused bias, GELU, and LayerNorm for supported expert rows. On M5 GPUs with macOS 27 or newer, the BF16 vocabulary loss uses Metal TensorOps to process 2,048–8,192 target tokens in tiles. It computes the full softmax and the hidden-state gradient without storing the full logits matrix. Pass `--no-metal-routing` or `--no-metal-loss` in the terminal to compare with stock MLX.
