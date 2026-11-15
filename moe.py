@@ -44,7 +44,11 @@ class Router(nn.Module):
         self.k = k
         self.gate = nn.Linear(input_dim, num_experts)
 
-    def forward(self, x):
+    def forward(self, x, fused=False):
+        if fused:
+            from triton_moe import route
+
+            return route(x, self.gate.weight, self.gate.bias, self.k)
         logits = self.gate(x)
         top_logits, top_idx = torch.topk(logits, self.k, dim=-1)
         top_weights = torch.softmax(top_logits, dim=-1)
@@ -62,13 +66,19 @@ class Mixture(nn.Module):
         hidden_dim = hidden_dim or 2 * input_dim
         self.num_experts = num_experts
         self.output_dim = output_dim
+        self.use_triton = False
         self.router = Router(input_dim, num_experts, k)
         self.experts = nn.ModuleList(
             [Expert(input_dim, hidden_dim, output_dim) for _ in range(num_experts)]
         )
 
     def forward(self, x):
-        _, top_weights, top_idx = self.router(x)
+        fused = self.use_triton and x.is_cuda
+        _, top_weights, top_idx = self.router(x, fused=fused)
+        if fused:
+            from triton_moe import routed_experts
+
+            return routed_experts(x, top_idx, top_weights, self.experts)
 
         # Flatten batch and time: every token is handled independently.
         flat_x = x.flatten(0, 1)                    # (N, C)
@@ -114,6 +124,56 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
             k=k,
             hidden_dim=hidden_dim,
         )
+    return model
+
+
+@torch.no_grad()
+def upcycle_mlps(model, input_ids, experts_per_layer, k=2, hidden_dim=None, ridge=1e-3, seed=0):
+    """Replace each dense MLP with a Mixture whose experts start from the dense weights.
+
+    Starting experts from the dense weights is called "upcycling". The dense MLP is
+    64 -> 256 -> 64 and each expert is 64 -> 128 -> 64, so an expert can't hold a full
+    copy. Instead each expert keeps a different random half of the dense hidden units
+    (the matching rows of the first linear). Its output linear is then fitted so that
+    the expert on its own approximates the whole dense MLP. Any pair of experts mixed
+    with any weights then also approximates it, so the start survives the router
+    changing its picks during training.
+
+    The fit is needed because each expert has a LayerNorm between its two linears, so
+    copying the dense output weights doesn't reproduce the layer. `input_ids` is a batch
+    of training text: the fit maps each expert's normalized hidden units to the dense
+    MLP's output on that text. `ridge` keeps the fitted weights small. A plain fit gives
+    weights in the tens that cancel each other out, and the Triton kernels' bf16
+    matmuls lose that cancellation. Routers keep their random initialization.
+    """
+    dense = [block.mlp for block in model.transformer.h]
+    inputs = {}
+    hooks = [mlp.register_forward_hook(lambda _m, args, _o, i=i: inputs.__setitem__(i, args[0]))
+             for i, mlp in enumerate(dense)]
+    model.transformer(input_ids=input_ids, use_cache=False)
+    for hook in hooks:
+        hook.remove()
+
+    replace_mlps(model, experts_per_layer, k=k, hidden_dim=hidden_dim)
+    generator = torch.Generator().manual_seed(seed)
+    for i, (block, old) in enumerate(zip(model.transformer.h, dense)):
+        mixture = block.mlp.to(old.c_fc.weight.device)
+        x = inputs[i].reshape(-1, inputs[i].shape[-1])
+        target = old(x)
+        for expert in mixture.experts:
+            up, act, norm, down = expert.network
+            rows = torch.randperm(old.c_fc.out_features, generator=generator)[:up.out_features]
+            rows = rows.to(x.device)
+            up.weight.copy_(old.c_fc.weight[rows])
+            up.bias.copy_(old.c_fc.bias[rows])
+
+            features = torch.cat([norm(act(up(x))), torch.ones_like(x[:, :1])], dim=1)
+            gram = features.T @ features
+            penalty = ridge * len(features) * torch.eye(len(gram), device=gram.device)
+            penalty[-1, -1] = 0  # Don't shrink the bias.
+            solution = torch.linalg.solve(gram + penalty, features.T @ target)  # (H + 1, C_out)
+            down.weight.copy_(solution[:-1].T)
+            down.bias.copy_(solution[-1])
     return model
 
 
