@@ -137,3 +137,20 @@ def check_mixture(mixture, x, atol=1e-6):
 
 def count_parameters(module):
     return sum(p.numel() for p in module.parameters())
+
+
+def save_checkpoint(model, moe, tokenizer_name, path):
+    """Save the weights plus what's needed to rebuild the model: its config and replace_mlps settings."""
+    torch.save(dict(weights=model.state_dict(), config=model.config.to_dict(), moe=moe, tokenizer=tokenizer_name),
+               path)
+
+
+def load_checkpoint(path):
+    """Rebuild a GPT-Neo MoE saved by save_checkpoint. Returns (model, tokenizer)."""
+    from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
+
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    model = GPTNeoForCausalLM(GPTNeoConfig.from_dict(checkpoint["config"]))
+    replace_mlps(model, **checkpoint["moe"])
+    model.load_state_dict(checkpoint["weights"])
+    return model.eval(), AutoTokenizer.from_pretrained(checkpoint["tokenizer"])
