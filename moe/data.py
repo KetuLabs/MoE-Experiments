@@ -1,4 +1,4 @@
-"""Text corpora in data/<name>.txt. Download them with `uv run data.py [name ...]`.
+"""Text corpora in data/<name>.txt. Download them with `python -m moe.data [name ...]`.
 
 Every file uses the TinyStories layout: documents separated by a line holding <|endoftext|>.
 """
@@ -6,7 +6,7 @@ Every file uses the TinyStories layout: documents separated by a line holding <|
 import sys
 from pathlib import Path
 
-DATA_DIR = Path(__file__).with_name("data")
+DATA_DIR = Path(__file__).parent.parent / "data"
 MAX_MB = 50  # Per extra domain; the analysis only reads the first thousand documents.
 # name -> (dataset, config, function from a row to its text)
 DOMAINS = {
