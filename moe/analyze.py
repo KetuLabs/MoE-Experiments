@@ -19,7 +19,7 @@ import pandas as pd
 from IPython.display import HTML, display
 from matplotlib.colors import LinearSegmentedColormap
 
-from routing import ablate, encode, record_routing
+from moe.routing import ablate, encode, record_routing
 
 # Expert colors, in fixed order (expert 0 is always blue, ...). Light tints for highlighting text.
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
