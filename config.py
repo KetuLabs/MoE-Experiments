@@ -49,6 +49,8 @@ class RunConfig:
     valid_size: Optional[int] = None
     epochs: int = 5
     lr: float = 1e-3
+    # Print a progress line every log_every batches (0 = only one line per epoch).
+    log_every: int = 10
 
     # Run naming. name=None builds one from the settings (see run_name()).
     name: Optional[str] = None
