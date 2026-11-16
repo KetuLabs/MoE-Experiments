@@ -1,20 +1,45 @@
 """Training and evaluation loops, metrics CSV and checkpoints."""
 
 import csv
+import json
 import math
 import os
 import time
+from dataclasses import asdict
 
 import torch
 
+# Settings that define the model. Resuming a run whose saved config differs in any of
+# these would load the wrong weights (e.g. a dense checkpoint into an MoE model).
+MODEL_FIELDS = ("model_name", "tokenizer_name", "pretrained", "num_experts_per_layer", "top_k")
+
 
 def to_device(batch, device):
-    """Move the collator's batch (input_ids, attention_mask, labels) onto the device."""
+    """Move the collator's batch (input_ids, attention_mask, labels) onto the device.
+    non_blocking lets the copy overlap with GPU work (with pinned memory, see data.py)."""
     return {
-        "input_ids": batch["input_ids"].to(device),
-        "attention_mask": batch["attention_mask"].to(device),
-        "labels": batch["labels"].to(device),
+        "input_ids": batch["input_ids"].to(device, non_blocking=True),
+        "attention_mask": batch["attention_mask"].to(device, non_blocking=True),
+        "labels": batch["labels"].to(device, non_blocking=True),
     }
+
+
+def is_cuda(device):
+    return str(device).startswith("cuda")
+
+
+def autocast(device):
+    """bf16 mixed precision on CUDA: matrix multiplies run in bfloat16 (much faster on
+    H100/A100), while the loss and LayerNorms stay in float32. bf16 needs no gradient
+    scaler. Does nothing on CPU/MPS."""
+    return torch.autocast("cuda", dtype=torch.bfloat16, enabled=is_cuda(device))
+
+
+def enable_tf32(device):
+    """Let the remaining float32 matrix multiplies use TF32 tensor cores (CUDA only)."""
+    if is_cuda(device):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
 
 @torch.no_grad()
@@ -26,7 +51,8 @@ def evaluate(model, loader, device):
     batched_loss = []
     for batch in loader:
         # Passing labels to the model computes the (shifted) loss.
-        outputs = model(**to_device(batch, device))
+        with autocast(device):
+            outputs = model(**to_device(batch, device))
         loss = outputs.loss
         batched_loss.append(loss.item())
 
@@ -67,6 +93,24 @@ def write_metrics(history, path):
         writer.writerows(history)
 
 
+def check_same_model(run_dir, config):
+    """Before resuming: stop if run_dir/config.json describes a different model than `config`.
+    Runs before anything in the folder is overwritten, so the old run stays intact."""
+    path = os.path.join(run_dir, "config.json")
+    if config is None or not os.path.exists(path):
+        return
+    with open(path) as f:
+        saved = json.load(f)
+    new = asdict(config)
+    differences = [f"  {key}: saved {saved.get(key)!r}, now {new.get(key)!r}"
+                   for key in MODEL_FIELDS if saved.get(key) != new.get(key)]
+    if differences:
+        raise ValueError(
+            f"{run_dir} holds a checkpoint of a different model:\n" + "\n".join(differences) + "\n"
+            "Give this run another name, delete that folder, or start over (resume=False / run.py --no-resume)."
+        )
+
+
 def prepare_run(run_dir, model, optimizer, device, resume=False, config=None):
     """Set up the run folder and, if resuming, restore model + optimizer from checkpoints/last.pt.
 
@@ -75,12 +119,16 @@ def prepare_run(run_dir, model, optimizer, device, resume=False, config=None):
     if run_dir is None:
         return 0, []
 
+    last_path = os.path.join(run_dir, "checkpoints", "last.pt")
+    resuming = resume and os.path.exists(last_path)
+    if resuming:
+        check_same_model(run_dir, config)  # before config.json below is overwritten
+
     os.makedirs(run_dir, exist_ok=True)
     if config is not None:
         config.save(os.path.join(run_dir, "config.json"))
 
-    last_path = os.path.join(run_dir, "checkpoints", "last.pt")
-    if resume and os.path.exists(last_path):
+    if resuming:
         checkpoint = load_checkpoint(last_path, model, optimizer, device)
         print(f"Resumed from {last_path} after epoch {checkpoint['epoch']}")
         return checkpoint["epoch"], checkpoint["history"]
@@ -100,6 +148,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
     Plain prints (no progress bar) so `tail -f` on a Slurm log shows where the run is.
     """
     model.to(device)
+    enable_tf32(device)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
 
@@ -114,9 +163,10 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
         start_time = time.perf_counter()
         for i, batch in enumerate(train_loader, 1):
             # Forward and backward pass. Passing labels to the model computes the loss.
-            optimizer.zero_grad()
-            outputs = model(**to_device(batch, device))
-            loss = outputs.loss
+            optimizer.zero_grad(set_to_none=True)
+            with autocast(device):  # forward in bf16 on CUDA; backward runs outside autocast
+                outputs = model(**to_device(batch, device))
+                loss = outputs.loss
             loss.backward()
             optimizer.step()
 

@@ -83,7 +83,8 @@ class Mixture(nn.Module):
             if token_ids.numel() == 0:
                 continue
             weights = top_weights[token_ids, slot].unsqueeze(-1)    # (n, 1)
-            out.index_add_(0, token_ids, expert(flat_x[token_ids]) * weights)
+            # .to(out.dtype): under bf16 autocast the expert returns bf16, but `out` is float32.
+            out.index_add_(0, token_ids, (expert(flat_x[token_ids]) * weights).to(out.dtype))
 
         return out.reshape(*x.shape[:-1], self.output_dim)
 

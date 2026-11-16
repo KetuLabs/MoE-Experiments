@@ -2,6 +2,8 @@ import torch
 from datasets import DatasetDict, load_dataset, load_from_disk
 from transformers import AutoTokenizer, DataCollatorForLanguageModeling
 
+from config import available_cpus
+
 
 def get_tokenizer(tokenizer_name):
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
@@ -56,8 +58,18 @@ def get_dataloaders(tokenizer, tokenized_path, batch_size=32, train_size=None, v
 
     collate_fn = DataCollatorForLanguageModeling(tokenizer, mlm=False)
 
-    train_dataloader = torch.utils.data.DataLoader(train_tokenized, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
-    valid_dataloader = torch.utils.data.DataLoader(valid_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn)
-    test_dataloader = torch.utils.data.DataLoader(test_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn)
+    # On a CUDA GPU: worker processes pad the next batches on the CPU while the GPU trains,
+    # and pinned memory makes the copy to the GPU faster. Elsewhere (Mac): load in the main process.
+    if torch.cuda.is_available():
+        num_workers = min(4, max(available_cpus() - 1, 0))
+        fast = {"num_workers": num_workers, "pin_memory": True}
+    else:
+        num_workers = 0
+        fast = {}
+    keep_alive = {"persistent_workers": True} if num_workers > 0 else {}  # don't restart workers every epoch
+
+    train_dataloader = torch.utils.data.DataLoader(train_tokenized, batch_size=batch_size, shuffle=True, collate_fn=collate_fn, **fast, **keep_alive)
+    valid_dataloader = torch.utils.data.DataLoader(valid_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, **fast, **keep_alive)
+    test_dataloader = torch.utils.data.DataLoader(test_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, **fast)
 
     return train_dataloader, valid_dataloader, test_dataloader
