@@ -4,7 +4,7 @@ from copy import deepcopy
 import torch
 from torch.nn import functional as F
 
-from moe import Mixture, Router
+from moe.model import Mixture, Router
 
 
 def _relative(actual, expected):
@@ -17,7 +17,7 @@ class TritonTrainingKernels(unittest.TestCase):
         torch.manual_seed(20)
 
     def test_vocab_loss_and_tied_weight_gradient(self):
-        from triton_loss import linear_cross_entropy
+        from moe.kernels.loss import linear_cross_entropy
 
         vocab = 50_257
         weight = (0.2 * torch.randn(vocab, 64, device="cuda")).requires_grad_()
@@ -41,7 +41,7 @@ class TritonTrainingKernels(unittest.TestCase):
             torch.testing.assert_close(linear_cross_entropy(hidden, weight, targets), reference)
 
     def test_frozen_vocab_loss_and_hidden_gradient(self):
-        from triton_frozen_loss import frozen_cross_entropy
+        from moe.kernels.frozen_loss import frozen_cross_entropy
 
         weight = (0.2 * torch.randn(50_257, 64, device="cuda")).bfloat16()
         hidden = (0.5 * torch.randn(137, 64, device="cuda")).requires_grad_()
@@ -81,7 +81,7 @@ class TritonTrainingKernels(unittest.TestCase):
                     torch.testing.assert_close(param.grad, ref.grad, atol=1e-4, rtol=1e-4)
 
     def _compare_experts(self, precision, check):
-        import triton_moe
+        from moe.kernels import experts as triton_moe
 
         previous = triton_moe.PRECISION
         triton_moe.PRECISION = precision
@@ -119,7 +119,7 @@ class TritonTrainingKernels(unittest.TestCase):
             _relative(got, want), 1e-2 if kind == "activation" else 2e-2))
 
     def test_attention_outputs_and_qkv_gradients(self):
-        from triton_attention import causal_attention
+        from moe.kernels.attention import causal_attention
 
         for length, window, padding in ((19, 19, False), (37, 8, True), (256, 256, True), (511, 256, True)):
             with self.subTest(length=length, window=window):
@@ -145,8 +145,8 @@ class TritonTrainingKernels(unittest.TestCase):
                 torch.testing.assert_close(dx, ref_dx, atol=3e-5, rtol=1e-5)
 
     def test_head_dim4_attention(self):
-        import triton_attention
-        from triton_attention import head_dim4_attention
+        from moe.kernels import attention as triton_attention
+        from moe.kernels.attention import head_dim4_attention
 
         def reference(qkv, window):
             q, k, v = (t.transpose(1, 2) for t in qkv.double().unbind(2))

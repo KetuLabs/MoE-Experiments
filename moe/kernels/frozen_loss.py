@@ -2,7 +2,7 @@
 
 import torch
 
-from triton_loss import _loss_parts
+from moe.kernels.loss import _loss_parts
 
 
 class _FrozenLoss(torch.autograd.Function):

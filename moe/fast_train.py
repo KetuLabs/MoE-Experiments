@@ -1,7 +1,6 @@
-"""Train the GPT-Neo MoE on TinyStories with `uv run train.py`."""
+"""Fast MoE training on CUDA with the Triton kernels: `python -m moe.fast_train`."""
 
 from itertools import batched, islice
-from pathlib import Path
 from random import Random
 from time import perf_counter
 
@@ -9,7 +8,8 @@ import torch
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
 
-from moe import Mixture, replace_mlps
+from moe.data import DATA_DIR, documents
+from moe.model import Mixture, replace_mlps, save_checkpoint
 
 MODEL_NAME = "roneneldan/TinyStories-1M"
 TOKENIZER_NAME = "EleutherAI/gpt-neo-125M"
@@ -27,26 +27,11 @@ BACKEND = "torch"  # CUDA options are "triton", "triton_graphed" and "triton_pac
 SEED = 0
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
-DATA_DIR = Path(__file__).with_name("data")
-CHECKPOINT_PATH = Path(__file__).with_name("tinystories_moe.pt")
-
-
-def documents(path):
-    """Yield the documents of a text file whose documents end with an <|endoftext|> line."""
-    lines = []
-    with path.open(encoding="utf-8") as source:
-        for line in source:
-            if line.strip() == "<|endoftext|>":
-                story = "".join(lines).strip()
-                lines.clear()
-                if story:
-                    yield story
-            else:
-                lines.append(line)
+CHECKPOINT_PATH = "checkpoints/tinystories_moe.pt"
 
 
 def stories(split):
-    yield from documents(DATA_DIR / f"TinyStories-{split}.txt")
+    yield from documents(f"TinyStories-{split}")
 
 
 def batches(split, samples, tokenizer, batch_size, context_length):
@@ -73,7 +58,7 @@ def causal_loss(model, batch, backend):
     if backend == "torch":
         return model(**batch, use_cache=False).loss
 
-    from triton_loss import linear_cross_entropy
+    from moe.kernels.loss import linear_cross_entropy
 
     features = model.transformer(
         input_ids=batch.input_ids, attention_mask=batch.attention_mask, use_cache=False,
@@ -114,7 +99,7 @@ def _set_training_backend(model, backend):
         elif getattr(module, "use_triton_attention", False):
             module.use_triton_attention = use_triton
     if use_triton:
-        from triton_attention import install_triton_attention
+        from moe.kernels.attention import install_triton_attention
 
         install_triton_attention(model)
 
@@ -144,7 +129,7 @@ def fit(
     if backend != "torch" and device.type != "cuda":
         raise ValueError("The Triton training backend requires a CUDA model")
     if backend == "triton_packed":
-        from packed_train import fit_packed, packed_blocks
+        from moe.packed_train import fit_packed, packed_blocks
 
         train_blocks = packed_blocks(DATA_DIR / "TinyStories-train.txt", stories("train"),
                                      train_samples, tokenizer, context_length)
@@ -158,7 +143,7 @@ def fit(
                           loss_sample_fraction=loss_sample_fraction, seed=SEED, validation_fn=validation_fn,
                           balance_weight=balance_weight)
     if backend == "triton_graphed":
-        from packed_train import _story_slabs, fit_stories
+        from moe.packed_train import _story_slabs, fit_stories
 
         if train_rows is None:
             train_rows = islice(stories("train"), train_samples)
@@ -236,7 +221,7 @@ def fit_hybrid(
     batch_size=BATCH_SIZE, context_length=CONTEXT_LENGTH, unfrozen_fraction=0.05,
     frozen_learning_rate=LEARNING_RATE, unfrozen_learning_rate=3e-5,
     frozen_eval_every=2_000, unfrozen_eval_every=200, balance_weight=0.01,
-    frozen_checkpoint="tinystories_moe_frozen.pt", checkpoint="tinystories_moe_hybrid.pt",
+    frozen_checkpoint="checkpoints/tinystories_moe_frozen.pt", checkpoint=CHECKPOINT_PATH,
 ):
     """Run a packed experts-only pass followed by full-model tuning on a shuffled subset.
 
@@ -260,7 +245,7 @@ def fit_hybrid(
         save_checkpoint(model, moe, tokenizer.name_or_path, frozen_checkpoint)
 
     # Stage 2 reads its stories from stage 1's token cache instead of re-tokenizing them.
-    from packed_train import fit_stories, packed_stories, story_slabs
+    from moe.packed_train import fit_stories, packed_stories, story_slabs
 
     tokens, ends = packed_stories(DATA_DIR / "TinyStories-train.txt", stories("train"), train_samples, tokenizer)
     count = len(ends)
@@ -304,22 +289,6 @@ def plot_losses(history, unfreeze_step=None):
     plt.show()
 
 
-def save_checkpoint(model, moe, tokenizer_name, path=CHECKPOINT_PATH):
-    torch.save(
-        dict(weights=model.state_dict(), config=model.config.to_dict(), moe=moe, tokenizer=tokenizer_name),
-        path,
-    )
-    print(f"Saved {path}")
-
-
-def load_checkpoint(path=CHECKPOINT_PATH):
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    model = GPTNeoForCausalLM(GPTNeoConfig.from_dict(checkpoint["config"]))
-    replace_mlps(model, **checkpoint["moe"])
-    model.load_state_dict(checkpoint["weights"])
-    return model.eval(), AutoTokenizer.from_pretrained(checkpoint["tokenizer"])
-
-
 def main():
     load_dotenv()
     torch.manual_seed(SEED)
@@ -330,7 +299,7 @@ def main():
         model = GPTNeoForCausalLM(GPTNeoConfig.from_pretrained(MODEL_NAME))
     replace_mlps(model, **MOE).to(DEVICE)
     fit(model, tokenizer, backend=BACKEND)
-    save_checkpoint(model, MOE, TOKENIZER_NAME)
+    save_checkpoint(model, MOE, TOKENIZER_NAME, CHECKPOINT_PATH)
 
 
 if __name__ == "__main__":

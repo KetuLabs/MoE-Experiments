@@ -15,7 +15,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from triton_frozen_loss import frozen_cross_entropy
+from moe.kernels.frozen_loss import frozen_cross_entropy
 
 
 def _token_cache(source, stories, limit, tokenizer):
@@ -328,7 +328,7 @@ def fit_stories(model, slabs, *, batch_size, context_length, learning_rate, eval
     under a causal mask means no real token attends to padding, so attention ignores
     the padding mask and uses the mask-free head-dim-4 kernel.
     """
-    from triton_loss import linear_cross_entropy
+    from moe.kernels.loss import linear_cross_entropy
 
     device = model.lm_head.weight.device
     if device.type != "cuda":
