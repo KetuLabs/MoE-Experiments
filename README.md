@@ -42,4 +42,8 @@ moe/kernels/         experts.py, attention.py, loss.py, frozen_loss.py
 tests/test_kernels.py
 ```
 
-`BuildMoE.ipynb` gains a **Fast hybrid training** section. Needs an NVIDIA GPU; Triton ships with the Linux PyTorch wheels. Run the kernel tests with `python -m unittest tests.test_kernels`.
+`BuildMoE.ipynb` gains a **Fast hybrid training** section.
+
+## Experiment: multi-domain
+
+`TrainDomains.ipynb` trains one MoE per extra domain (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia): fresh experts on the dense TinyStories-1M backbone, which stays frozen. Checkpoints go to `checkpoints/<domain>_moe.pt`. The first 1,000 documents of each domain are held out for validation and analysis. Set `CORPUS` in `AnalyzeExperts.ipynb` to analyze one. Needs an NVIDIA GPU; Triton ships with the Linux PyTorch wheels. Run the kernel tests with `python -m unittest tests.test_kernels`.

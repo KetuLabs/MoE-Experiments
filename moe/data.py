@@ -7,13 +7,13 @@ import sys
 from pathlib import Path
 
 DATA_DIR = Path(__file__).parent.parent / "data"
-MAX_MB = 50  # Per extra domain; the analysis only reads the first thousand documents.
-# name -> (dataset, config, function from a row to its text)
+HELD_OUT = 1_000  # The first documents of each extra domain: analyzed and validated on, never trained on.
+# name -> (dataset, config, function from a row to its text, MB to keep or None for everything)
 DOMAINS = {
-    "simple_wiki": ("wikimedia/wikipedia", "20231101.simple", lambda row: row["text"]),
-    "python": ("codeparrot/codeparrot-clean", None, lambda row: row["content"]),
-    "gsm8k": ("openai/gsm8k", "main", lambda row: f"{row['question']}\n{row['answer']}"),
-    "gujarati_wiki": ("wikimedia/wikipedia", "20231101.gu", lambda row: row["text"]),
+    "simple_wiki": ("wikimedia/wikipedia", "20231101.simple", lambda row: row["text"], None),
+    "python": ("codeparrot/codeparrot-clean", None, lambda row: row["content"], 1_000),  # The full corpus is ~50 GB.
+    "gsm8k": ("openai/gsm8k", "main", lambda row: f"{row['question']}\n{row['answer']}", None),
+    "gujarati_wiki": ("wikimedia/wikipedia", "20231101.gu", lambda row: row["text"], None),
 }
 
 
@@ -40,7 +40,7 @@ def download_tinystories(split):
 def download_domain(name):
     from datasets import load_dataset
 
-    dataset, config, get_text = DOMAINS[name]
+    dataset, config, get_text, max_mb = DOMAINS[name]
     rows = load_dataset(dataset, config, split="train", streaming=True).shuffle(seed=0, buffer_size=10_000)
     size = 0
     with (DATA_DIR / f"{name}.txt").open("w", encoding="utf-8") as out:
@@ -49,7 +49,7 @@ def download_domain(name):
             if text and "<|endoftext|>" not in text:
                 out.write(f"{text}\n<|endoftext|>\n")
                 size += len(text.encode())
-                if size >= MAX_MB * 1_000_000:
+                if max_mb and size >= max_mb * 1_000_000:
                     break
 
 
