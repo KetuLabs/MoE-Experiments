@@ -4,6 +4,7 @@ from itertools import batched, islice
 from random import Random
 from time import perf_counter
 
+import numpy as np
 import torch
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
@@ -104,6 +105,25 @@ def _set_training_backend(model, backend):
         install_triton_attention(model)
 
 
+def _corpus_blocks(corpus, train_samples, val_samples, tokenizer, context_length):
+    """(train, validation) packed blocks of one corpus."""
+    from moe.packed_train import packed_blocks
+
+    if corpus == "TinyStories":
+        train = packed_blocks(DATA_DIR / "TinyStories-train.txt", stories("train"),
+                              train_samples, tokenizer, context_length)
+        val = packed_blocks(DATA_DIR / "TinyStories-valid.txt", islice(stories("valid"), 1, None),
+                            val_samples, tokenizer, context_length)
+        return train, val
+    # The analysis reads documents 1..HELD_OUT (document 0 is skipped), so training starts after them.
+    source = DATA_DIR / f"{corpus}.txt"
+    train = packed_blocks(source, islice(documents(corpus), HELD_OUT + 1, None),
+                          train_samples, tokenizer, context_length, part="train")
+    val = packed_blocks(source, islice(documents(corpus), 1, HELD_OUT + 1),
+                        None, tokenizer, context_length, part="held-out")
+    return train, val
+
+
 def fit(
     model,
     tokenizer,
@@ -123,14 +143,18 @@ def fit(
     balance_weight=0.01,
     corpus="TinyStories",
     epochs=1,
+    blocks_per_corpus=None,
 ):
     """Train the MoE. corpus picks the text: "TinyStories" or one of data.DOMAINS.
+
+    corpus can also be a list of corpora, trained on together in equal amounts:
+    blocks_per_corpus blocks of context_length tokens from each (see BalancedBlocks).
 
     For a domain, its first HELD_OUT documents (the ones the expert analysis reads) are the
     validation set and are never trained on. Only the triton_packed backend, which trains the
     experts and routers with the rest of the model frozen, supports domains and epochs > 1.
     """
-    if (corpus != "TinyStories" or epochs != 1) and backend != "triton_packed":
+    if (corpus != "TinyStories" or epochs != 1 or blocks_per_corpus) and backend != "triton_packed":
         raise ValueError("Other corpora and epochs > 1 need backend='triton_packed'")
     tokenizer.pad_token = tokenizer.eos_token
     device = next(model.parameters()).device
@@ -139,23 +163,20 @@ def fit(
     if backend != "torch" and device.type != "cuda":
         raise ValueError("The Triton training backend requires a CUDA model")
     if backend == "triton_packed":
-        from moe.packed_train import fit_packed, packed_blocks
+        from moe.packed_train import fit_packed
 
-        val_blocks = None
-        if corpus == "TinyStories":
-            train_blocks = packed_blocks(DATA_DIR / "TinyStories-train.txt", stories("train"),
-                                         train_samples, tokenizer, context_length)
-            if validation_fn is None:
-                val_blocks = packed_blocks(DATA_DIR / "TinyStories-valid.txt", islice(stories("valid"), 1, None),
-                                           val_samples, tokenizer, context_length)
+        if isinstance(corpus, str):
+            train_blocks, val_blocks = _corpus_blocks(corpus, train_samples, val_samples, tokenizer, context_length)
         else:
-            # The analysis reads documents 1..HELD_OUT (document 0 is skipped), so training starts after them.
-            source = DATA_DIR / f"{corpus}.txt"
-            train_blocks = packed_blocks(source, islice(documents(corpus), HELD_OUT + 1, None),
-                                         train_samples, tokenizer, context_length, part="train")
-            if validation_fn is None:
-                val_blocks = packed_blocks(source, islice(documents(corpus), 1, HELD_OUT + 1),
-                                           None, tokenizer, context_length, part="held-out")
+            from moe.packed_train import BalancedBlocks
+
+            parts = [_corpus_blocks(name, train_samples, HELD_OUT, tokenizer, context_length) for name in corpus]
+            train_blocks = BalancedBlocks([train for train, _ in parts], blocks_per_corpus, seed=SEED)
+            # fit_packed validates on its first 50 batches of blocks, so take an equal slice of each corpus.
+            share = 50 * batch_size // len(corpus)
+            val_blocks = np.concatenate([np.asarray(val[:share]) for _, val in parts])
+        if validation_fn is not None:
+            val_blocks = None
         _set_training_backend(model, "triton")
         return fit_packed(model, train_blocks, val_blocks, batch_size=batch_size, max_steps=max_steps,
                           learning_rate=learning_rate, eval_every=eval_every,
