@@ -3,9 +3,9 @@
 #
 # Run from the repo folder, in a plain SSH login shell (NOT the JupyterHub terminal):
 #
-#   bash setup_cluster.sh              # create the env (or update packages in an existing one)
-#   bash setup_cluster.sh --recreate   # delete the env and build it again from scratch
-#   bash setup_cluster.sh --download   # also pre-download the model, tokenizer and dataset
+#   bash setup.sh              # create the env (or update packages in an existing one)
+#   bash setup.sh --recreate   # delete the env and build it again from scratch
+#   bash setup.sh --download   # also pre-download the model, tokenizer and dataset
 #
 # Afterwards: `source cluster_env.sh` in shells and job scripts, and pick the
 # "Python (moe)" kernel in JupyterLab (restart the JupyterHub server first).
@@ -57,11 +57,11 @@ if [[ ! -d "$ENV_DIR" ]]; then
     virtualenv --no-download "$ENV_DIR"
 fi
 PY="$ENV_DIR/bin/python"
-[[ -x "$PY" ]] || fail "$PY does not exist. Try: bash setup_cluster.sh --recreate"
+[[ -x "$PY" ]] || fail "$PY does not exist. Try: bash setup.sh --recreate"
 
 # The env must have its own pip; otherwise pip from a module installs elsewhere.
 "$PY" -c "import pip, os, sys; assert os.path.realpath(pip.__file__).startswith(os.path.realpath(sys.prefix))" \
-    || fail "The env has no pip of its own. Run: bash setup_cluster.sh --recreate"
+    || fail "The env has no pip of its own. Run: bash setup.sh --recreate"
 
 # --- 3. Packages ---------------------------------------------------------------
 step "Installing packages from the cluster wheelhouse"

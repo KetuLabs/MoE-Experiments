@@ -1,0 +1,60 @@
+"""Run settings in one place, so a run can be described (and saved) as one JSON file."""
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Optional
+
+
+def available_cpus():
+    """CPUs this process may use: Slurm, Linux, macOS."""
+    if "SLURM_CPUS_PER_TASK" in os.environ:          # sbatch / JupyterHub on the cluster
+        return int(os.environ["SLURM_CPUS_PER_TASK"])
+    if hasattr(os, "sched_getaffinity"):              # Linux: cores this process is allowed on
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1                        # macOS
+
+
+@dataclass
+class RunConfig:
+    # Model and data sources.
+    model_name: str = "roneneldan/TinyStories-1M"
+    tokenizer_name: str = "EleutherAI/gpt-neo-125M"
+    dataset_name: str = "roneneldan/TinyStories"
+
+    # Tokenization, and where tokenized data is stored (so it doesn't have to be mapped everytime)
+    max_length: int = 256
+    tokenized_path: str = field(
+        default_factory=lambda: os.path.join(os.environ.get("SCRATCH", "."), "tinystories_tok_256")
+    )
+
+    # Number of processors to use for tokenization (one-time process).
+    num_proc: int = field(default_factory=available_cpus)
+
+    # Seed for the valid/test split and the random train/valid subsets.
+    seed: int = 0
+
+    # Pretrained allows us to choose whether to start from scratch or not.
+    # Number of experts per layer let's us choose if it's original model or MoE.
+    # top_k let's us choose how many experts to activate at each layer.
+    # TODO: Make top_k customizable per layer.
+    pretrained: bool = False
+    num_experts_per_layer: Optional[list] = None
+    top_k: int = 2
+
+    # Training.
+    batch_size: int = 32
+    # Random subset sizes; None = the whole split (train 2,119,719 / valid 10,995 / test 10,995).
+    train_size: Optional[int] = None
+    valid_size: Optional[int] = None
+    epochs: int = 5
+    lr: float = 1e-3
+
+    def save(self, path):
+        with open(path, "w") as f:
+            json.dump(asdict(self), f, indent=2)
+
+    @classmethod
+    def load(cls, path):
+        with open(path) as f:
+            return cls(**json.load(f))
