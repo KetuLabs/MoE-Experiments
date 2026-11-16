@@ -18,15 +18,19 @@ import torch
 from moe.kernels.frozen_loss import frozen_cross_entropy
 
 
-def _token_cache(source, stories, limit, tokenizer):
-    """Cache the uninterrupted token stream: every story followed by EOS, as uint16."""
+def _token_cache(source, stories, limit, tokenizer, part=""):
+    """Cache the uninterrupted token stream: every story followed by EOS, as uint16.
+
+    part names which documents of source the stream holds (e.g. "train"), so different
+    splits of one file get different caches.
+    """
     if len(tokenizer) > 65_536:
         raise ValueError("Packed training requires a 16-bit vocabulary")
     stat = source.stat()
     key = repr((source.name, stat.st_size, stat.st_mtime_ns, limit,
-                tokenizer.name_or_path, tokenizer.eos_token_id))
+                tokenizer.name_or_path, tokenizer.eos_token_id) + ((part,) if part else ()))
     digest = hashlib.blake2s(key.encode(), digest_size=8).hexdigest()
-    cache = source.parent / ".packed" / f"{source.stem}-{digest}.bin"
+    cache = source.parent / ".packed" / f"{source.stem}{'-' + part if part else ''}-{digest}.bin"
     if not cache.exists():
         cache.parent.mkdir(exist_ok=True)
         print(f"Packing {source.name} into {cache.name}", flush=True)
@@ -44,11 +48,11 @@ def _token_cache(source, stories, limit, tokenizer):
     return cache
 
 
-def packed_blocks(source, stories, limit, tokenizer, context_length):
+def packed_blocks(source, stories, limit, tokenizer, context_length, part=""):
     """View the cached token stream as fixed-length blocks."""
     if context_length < 2:
         raise ValueError("Packed training requires context length ≥ 2")
-    cache = _token_cache(source, stories, limit, tokenizer)
+    cache = _token_cache(source, stories, limit, tokenizer, part)
     length = cache.stat().st_size // (2 * context_length)
     if length == 0:
         return np.empty((0, context_length), dtype=np.uint16)
@@ -168,9 +172,12 @@ class _GraphStep:
 
 
 def fit_packed(model, train_blocks, val_blocks, *, batch_size, max_steps, learning_rate,
-               eval_every, loss_sample_fraction, seed, validation_fn=None, balance_weight=0.01):
-    """Train routers and experts on packed inputs, scoring every target for validation."""
-    possible = len(train_blocks) // batch_size
+               eval_every, loss_sample_fraction, seed, validation_fn=None, balance_weight=0.01, epochs=1):
+    """Train routers and experts on packed inputs, scoring every target for validation.
+
+    epochs > 1 passes over the blocks that many times, each pass in a fresh order.
+    """
+    possible = len(train_blocks) * epochs // batch_size
     steps = min(max_steps, possible) if max_steps is not None else possible
     if steps < 1 or (validation_fn is None and not len(val_blocks)):
         raise ValueError("Packed training needs a full training batch and at least one validation block")
@@ -182,7 +189,11 @@ def fit_packed(model, train_blocks, val_blocks, *, batch_size, max_steps, learni
     if model.config.hidden_size != 64 or device.type != "cuda":
         raise ValueError("The packed backend requires 64-wide GPT-Neo on CUDA")
     rng = np.random.default_rng(seed)
-    train_order = rng.choice(len(train_blocks), steps * batch_size, replace=False)
+    if epochs == 1:
+        train_order = rng.choice(len(train_blocks), steps * batch_size, replace=False)
+    else:
+        passes = [rng.permutation(len(train_blocks)) for _ in range(epochs)]
+        train_order = np.concatenate(passes)[:steps * batch_size]
     val_order = None if validation_fn is not None else np.arange(min(len(val_blocks), 50 * batch_size))
     sample_steps = steps // 2 if loss_sample_fraction < 1 else 0
     targets_per_step = batch_size * (context_length - 1)

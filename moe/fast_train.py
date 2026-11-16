@@ -8,7 +8,7 @@ import torch
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
 
-from moe.data import DATA_DIR, documents
+from moe.data import DATA_DIR, HELD_OUT, documents
 from moe.model import Mixture, replace_mlps, save_checkpoint
 
 MODEL_NAME = "roneneldan/TinyStories-1M"
@@ -121,7 +121,17 @@ def fit(
     train_rows=None,
     validation_fn=None,
     balance_weight=0.01,
+    corpus="TinyStories",
+    epochs=1,
 ):
+    """Train the MoE. corpus picks the text: "TinyStories" or one of data.DOMAINS.
+
+    For a domain, its first HELD_OUT documents (the ones the expert analysis reads) are the
+    validation set and are never trained on. Only the triton_packed backend, which trains the
+    experts and routers with the rest of the model frozen, supports domains and epochs > 1.
+    """
+    if (corpus != "TinyStories" or epochs != 1) and backend != "triton_packed":
+        raise ValueError("Other corpora and epochs > 1 need backend='triton_packed'")
     tokenizer.pad_token = tokenizer.eos_token
     device = next(model.parameters()).device
     if backend not in ("torch", "triton", "triton_graphed", "triton_packed"):
@@ -131,17 +141,26 @@ def fit(
     if backend == "triton_packed":
         from moe.packed_train import fit_packed, packed_blocks
 
-        train_blocks = packed_blocks(DATA_DIR / "TinyStories-train.txt", stories("train"),
-                                     train_samples, tokenizer, context_length)
         val_blocks = None
-        if validation_fn is None:
-            val_blocks = packed_blocks(DATA_DIR / "TinyStories-valid.txt", islice(stories("valid"), 1, None),
-                                       val_samples, tokenizer, context_length)
+        if corpus == "TinyStories":
+            train_blocks = packed_blocks(DATA_DIR / "TinyStories-train.txt", stories("train"),
+                                         train_samples, tokenizer, context_length)
+            if validation_fn is None:
+                val_blocks = packed_blocks(DATA_DIR / "TinyStories-valid.txt", islice(stories("valid"), 1, None),
+                                           val_samples, tokenizer, context_length)
+        else:
+            # The analysis reads documents 1..HELD_OUT (document 0 is skipped), so training starts after them.
+            source = DATA_DIR / f"{corpus}.txt"
+            train_blocks = packed_blocks(source, islice(documents(corpus), HELD_OUT + 1, None),
+                                         train_samples, tokenizer, context_length, part="train")
+            if validation_fn is None:
+                val_blocks = packed_blocks(source, islice(documents(corpus), 1, HELD_OUT + 1),
+                                           None, tokenizer, context_length, part="held-out")
         _set_training_backend(model, "triton")
         return fit_packed(model, train_blocks, val_blocks, batch_size=batch_size, max_steps=max_steps,
                           learning_rate=learning_rate, eval_every=eval_every,
                           loss_sample_fraction=loss_sample_fraction, seed=SEED, validation_fn=validation_fn,
-                          balance_weight=balance_weight)
+                          balance_weight=balance_weight, epochs=epochs)
     if backend == "triton_graphed":
         from moe.packed_train import _story_slabs, fit_stories
 
