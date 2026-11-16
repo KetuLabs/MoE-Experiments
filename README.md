@@ -46,4 +46,4 @@ tests/test_kernels.py
 
 ## Experiment: multi-domain
 
-`TrainDomains.ipynb` trains one MoE per extra domain (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia): fresh experts on the dense TinyStories-1M backbone, which stays frozen. Checkpoints go to `checkpoints/<domain>_moe.pt`. The first 1,000 documents of each domain are held out for validation and analysis. Set `CORPUS` in `AnalyzeExperts.ipynb` to analyze one. Needs an NVIDIA GPU; Triton ships with the Linux PyTorch wheels. Run the kernel tests with `python -m unittest tests.test_kernels`.
+`TrainDomains.ipynb` trains one MoE per extra domain (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia): fresh experts on the dense TinyStories-1M backbone, which stays frozen. Checkpoints go to `checkpoints/<domain>_moe.pt`. The first 1,000 documents of each domain are held out for validation and analysis. Its last section trains one more MoE on all five corpora at once, in equal amounts (`checkpoints/mixed_moe.pt`). Set `CORPUS` in `AnalyzeExperts.ipynb` to analyze any of them. Needs an NVIDIA GPU; Triton ships with the Linux PyTorch wheels. Run the kernel tests with `python -m unittest tests.test_kernels`.

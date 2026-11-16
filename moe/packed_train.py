@@ -101,6 +101,37 @@ def story_slabs(tokens, ends, order, batch_size, context_length, pad_id, device,
         yield from zip(ids.split(batch_size), labels.split(batch_size), scored)
 
 
+class BalancedBlocks:
+    """Equal numbers of blocks from several corpora, seen as one array of blocks.
+
+    Each corpus contributes per_corpus blocks: a random subset of a larger corpus, or a
+    smaller corpus repeated (in a fresh order each pass) until it fills its share.
+    """
+
+    def __init__(self, corpora, per_corpus, seed=0):
+        rng = np.random.default_rng(seed)
+        self.corpora = corpora
+        self.rows = []
+        for blocks in corpora:
+            passes = -(-per_corpus // len(blocks))
+            self.rows.append(np.concatenate([rng.permutation(len(blocks)) for _ in range(passes)])[:per_corpus])
+        self.per_corpus = per_corpus
+        self.shape = (len(corpora) * per_corpus, corpora[0].shape[1])
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __getitem__(self, indices):
+        corpus, position = np.divmod(np.asarray(indices), self.per_corpus)
+        out = np.empty((len(corpus), self.shape[1]), dtype=np.uint16)
+        for c, blocks in enumerate(self.corpora):
+            chosen = corpus == c
+            rows = self.rows[c][position[chosen]]
+            order = np.argsort(rows)  # Read memory-mapped files in order.
+            out[np.flatnonzero(chosen)[order]] = blocks[rows[order]]
+        return out
+
+
 def _batches(blocks, indices, batch_size, device):
     slab = batch_size * 64
     for start in range(0, len(indices), slab):
