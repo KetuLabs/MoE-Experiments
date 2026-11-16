@@ -6,3 +6,4 @@ archive/
 runs/*/checkpoints/
 *.pt
 tinystories_tok_*/
+logs/
