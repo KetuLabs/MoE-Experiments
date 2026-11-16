@@ -35,5 +35,8 @@ def build_model(cfg):
 def generate(model, tokenizer, prompt, max_length=20):
     device = next(model.parameters()).device
     input_ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
-    output = model.generate(input_ids, max_length=max_length)
+    # Generation grows the sequence (and its cache) one token at a time, so a compiled model
+    # (train.setup_cuda) would recompile at every step. Run it uncompiled instead.
+    with torch.compiler.set_stance("force_eager"):
+        output = model.generate(input_ids, max_length=max_length)
     return tokenizer.decode(output[0], skip_special_tokens=True)

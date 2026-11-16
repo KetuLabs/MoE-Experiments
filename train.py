@@ -59,7 +59,7 @@ def evaluate(model, loader, device):
     for batch in loader:
         # Passing labels to the model computes the (shifted) loss.
         with autocast(device):
-            outputs = model(**to_device(batch, device))
+            outputs = model(**to_device(batch, device), use_cache=False)  # no key-value cache (only for generation)
         loss = outputs.loss
         batched_loss.append(loss.item())
 
@@ -172,7 +172,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
             # Forward and backward pass. Passing labels to the model computes the loss.
             optimizer.zero_grad()
             with autocast(device):  # forward in bf16 on CUDA; backward runs outside autocast
-                outputs = model(**to_device(batch, device))
+                outputs = model(**to_device(batch, device), use_cache=False)  # no key-value cache (only for generation)
                 loss = outputs.loss
             loss.backward()
             optimizer.step()
