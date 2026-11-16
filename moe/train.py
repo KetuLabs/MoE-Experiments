@@ -4,7 +4,7 @@ from itertools import batched, islice
 
 import torch
 
-from moe import Mixture
+from moe.model import Mixture
 
 CONTEXT_LENGTH = 256
 

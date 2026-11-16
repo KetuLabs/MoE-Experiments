@@ -2,19 +2,35 @@
 
 Turns the dense feed-forward layers of [TinyStories-1M](https://huggingface.co/roneneldan/TinyStories-1M) (a small GPT-Neo) into sparse top-k Mixture-of-Experts layers, then looks at what each expert learns.
 
+## Setup
+
+Python 3.12 or newer.
+
 ```bash
-uv sync
-uv run data.py   # TinyStories plus small samples of Wikipedia, Python, GSM8K and Gujarati Wikipedia
+pip install torch transformers datasets matplotlib pandas spacy python-dotenv ipykernel
+python -m spacy download en_core_web_sm
+python -m moe.data   # TinyStories plus small samples of Wikipedia, Python, GSM8K and Gujarati Wikipedia
 ```
 
-- `toy.ipynb`: swap the MLPs for experts, check them, and train them with a simple PyTorch loop (CPU, CUDA or MPS).
-- `expert_specialization.ipynb`: what each expert in the trained `tinystories_moe.pt` specializes in.
+## Notebooks
 
-| File | Contents |
-|---|---|
-| `moe.py` | Expert, router and Mixture layers; checkpoint save/load |
-| `train.py` | The simple trainer and held-out loss |
-| `data.py` | Reading and downloading the text corpora |
-| `routing.py`, `analyze.py` | Recording routing decisions, and the tables and plots built from them |
+- `build_moe.ipynb`: swap the MLPs for experts, check them, and train them with a simple PyTorch loop (CPU, CUDA or MPS).
+- `analyze_experts.ipynb`: what each expert in the trained `checkpoints/tinystories_moe.pt` specializes in.
+- `TinyStories.ipynb`: a first look inside the original dense model.
+
+## Code
+
+```
+moe/
+  model.py     Expert, router and Mixture layers; checkpoint save/load
+  train.py     The simple trainer and held-out loss
+  data.py      Reading and downloading the text corpora
+  routing.py   Recording which experts each token is routed to
+  analyze.py   Tables and plots built from the routing records
+checkpoints/   Trained weights
+data/          Downloaded text (not committed)
+```
+
+## Branches
 
 Experiments and optimizations live on their own branches, e.g. `cuda-optimizations` for the Triton training kernels.
