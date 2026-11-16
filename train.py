@@ -15,12 +15,11 @@ MODEL_FIELDS = ("model_name", "tokenizer_name", "pretrained", "num_experts_per_l
 
 
 def to_device(batch, device):
-    """Move the collator's batch (input_ids, attention_mask, labels) onto the device.
-    non_blocking lets the copy overlap with GPU work (with pinned memory, see data.py)."""
+    """Move the collator's batch (input_ids, attention_mask, labels) onto the device."""
     return {
-        "input_ids": batch["input_ids"].to(device, non_blocking=True),
-        "attention_mask": batch["attention_mask"].to(device, non_blocking=True),
-        "labels": batch["labels"].to(device, non_blocking=True),
+        "input_ids": batch["input_ids"].to(device),
+        "attention_mask": batch["attention_mask"].to(device),
+        "labels": batch["labels"].to(device),
     }
 
 
@@ -29,17 +28,22 @@ def is_cuda(device):
 
 
 def autocast(device):
-    """bf16 mixed precision on CUDA: matrix multiplies run in bfloat16 (much faster on
-    H100/A100), while the loss and LayerNorms stay in float32. bf16 needs no gradient
-    scaler. Does nothing on CPU/MPS."""
+    """bf16 mixed precision on CUDA: matrix multiplies run in bfloat16, while the loss and
+    LayerNorms stay in float32. bf16 needs no gradient scaler. Does nothing on CPU/MPS."""
     return torch.autocast("cuda", dtype=torch.bfloat16, enabled=is_cuda(device))
 
 
-def enable_tf32(device):
-    """Let the remaining float32 matrix multiplies use TF32 tensor cores (CUDA only)."""
-    if is_cuda(device):
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
+def setup_cuda(model, device):
+    """CUDA only: compile the model and allow TF32 for the remaining float32 matrix multiplies.
+
+    torch.compile merges the many small GPU operations into a few Triton kernels (needs the
+    `triton` package); the first steps are slow while it compiles. model.compile() compiles in
+    place, so state_dict keys (and therefore checkpoints) stay the same as without it.
+    """
+    if not is_cuda(device):
+        return
+    torch.backends.cuda.matmul.allow_tf32 = True
+    model.compile()
 
 
 @torch.no_grad()
@@ -148,7 +152,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
     Plain prints (no progress bar) so `tail -f` on a Slurm log shows where the run is.
     """
     model.to(device)
-    enable_tf32(device)
+    setup_cuda(model, device)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
 
@@ -163,7 +167,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
         start_time = time.perf_counter()
         for i, batch in enumerate(train_loader, 1):
             # Forward and backward pass. Passing labels to the model computes the loss.
-            optimizer.zero_grad(set_to_none=True)
+            optimizer.zero_grad()
             with autocast(device):  # forward in bf16 on CUDA; backward runs outside autocast
                 outputs = model(**to_device(batch, device))
                 loss = outputs.loss

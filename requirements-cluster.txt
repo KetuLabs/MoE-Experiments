@@ -3,6 +3,7 @@
 #   pip install --no-index -r requirements-cluster.txt
 # pyarrow is NOT listed: it comes from `module load arrow`.
 torch
+triton          # used by torch.compile on the GPU; its version must match torch's
 transformers
 tokenizers
 safetensors

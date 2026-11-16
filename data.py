@@ -40,10 +40,17 @@ def tokenize_and_save(dataset_name, tokenizer, max_length, tokenized_path, seed=
 
 
 def random_subset(dataset, size, seed):
-    """A random sample of `size` examples (the same one for the same seed). None = everything."""
+    """A random sample of `size` examples (the same one for the same seed). None = everything.
+
+    The row numbers are sorted, so the one-time copy (flatten_indices) reads the dataset front
+    to back instead of jumping around. datasets caches that copy next to the tokenized data,
+    so later runs with the same size and seed load it directly. The DataLoader shuffles anyway.
+    """
     if size is None:
         return dataset
-    return dataset.shuffle(seed=seed).select(range(size)).flatten_indices()
+    generator = torch.Generator().manual_seed(seed)
+    indices = torch.randperm(len(dataset), generator=generator)[:size].sort().values
+    return dataset.select(indices.tolist()).flatten_indices()
 
 
 def get_dataloaders(tokenizer, tokenized_path, batch_size=32, train_size=None, valid_size=None, seed=0):
@@ -58,18 +65,12 @@ def get_dataloaders(tokenizer, tokenized_path, batch_size=32, train_size=None, v
 
     collate_fn = DataCollatorForLanguageModeling(tokenizer, mlm=False)
 
-    # On a CUDA GPU: worker processes pad the next batches on the CPU while the GPU trains,
-    # and pinned memory makes the copy to the GPU faster. Elsewhere (Mac): load in the main process.
-    if torch.cuda.is_available():
-        num_workers = min(4, max(available_cpus() - 1, 0))
-        fast = {"num_workers": num_workers, "pin_memory": True}
-    else:
-        num_workers = 0
-        fast = {}
-    keep_alive = {"persistent_workers": True} if num_workers > 0 else {}  # don't restart workers every epoch
+    # On a CUDA GPU, worker processes prepare the next batches on the CPU while the GPU trains.
+    # On the Mac, load in the main process.
+    num_workers = min(4, max(available_cpus() - 1, 0)) if torch.cuda.is_available() else 0
 
-    train_dataloader = torch.utils.data.DataLoader(train_tokenized, batch_size=batch_size, shuffle=True, collate_fn=collate_fn, **fast, **keep_alive)
-    valid_dataloader = torch.utils.data.DataLoader(valid_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, **fast, **keep_alive)
-    test_dataloader = torch.utils.data.DataLoader(test_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, **fast)
+    train_dataloader = torch.utils.data.DataLoader(train_tokenized, batch_size=batch_size, shuffle=True, collate_fn=collate_fn, num_workers=num_workers)
+    valid_dataloader = torch.utils.data.DataLoader(valid_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, num_workers=num_workers)
+    test_dataloader = torch.utils.data.DataLoader(test_tokenized, batch_size=batch_size, shuffle=False, collate_fn=collate_fn, num_workers=num_workers)
 
     return train_dataloader, valid_dataloader, test_dataloader
