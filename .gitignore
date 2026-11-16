@@ -5,3 +5,4 @@ __pycache__/
 archive/
 runs/*/checkpoints/
 *.pt
+tinystories_tok_*/

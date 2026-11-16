@@ -129,7 +129,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
         valid_loss = evaluate(model, valid_loader, device)
         history.append({"epoch": epoch + 1, "train_loss": train_loss, "valid_loss": valid_loss, "time_s": elapsed})
 
-        pbar.set_postfix(time=elapsed, train_loss=train_loss, valid_loss=valid_loss)
+        pbar.set_postfix(time=f"{elapsed:.0f}s", train=f"{train_loss:.2f}", valid=f"{valid_loss:.2f}")
 
         if run_dir is not None:
             write_metrics(history, os.path.join(run_dir, "metrics.csv"))

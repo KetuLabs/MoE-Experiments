@@ -1,0 +1,19 @@
+{
+  "model_name": "roneneldan/TinyStories-1M",
+  "tokenizer_name": "EleutherAI/gpt-neo-125M",
+  "dataset_name": "roneneldan/TinyStories",
+  "max_length": 256,
+  "tokenized_path": "./tinystories_tok_256",
+  "num_proc": 10,
+  "seed": 0,
+  "pretrained": false,
+  "num_experts_per_layer": null,
+  "top_k": 2,
+  "batch_size": 16,
+  "train_size": 320,
+  "valid_size": 320,
+  "epochs": 20,
+  "lr": 0.001,
+  "name": null,
+  "runs_root": "runs"
+}

@@ -50,6 +50,25 @@ class RunConfig:
     epochs: int = 5
     lr: float = 1e-3
 
+    # Run naming. name=None builds one from the settings (see run_name()).
+    name: Optional[str] = None
+    runs_root: str = "runs"
+
+    def run_name(self):
+        """`name` if given, otherwise e.g. dense_lr0.001_s0 or moe_4-4-4-2-4-8-4-4_k2_lr0.001_s0."""
+        if self.name is not None:
+            return self.name
+        if self.num_experts_per_layer is None:
+            model = "dense"
+        else:
+            model = "moe_" + "-".join(str(n) for n in self.num_experts_per_layer) + f"_k{self.top_k}"
+        if self.pretrained:
+            model = "pt_" + model
+        return f"{model}_lr{self.lr:g}_s{self.seed}"
+
+    def run_dir(self):
+        return os.path.join(self.runs_root, self.run_name())
+
     def save(self, path):
         with open(path, "w") as f:
             json.dump(asdict(self), f, indent=2)
