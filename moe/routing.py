@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from data import documents
+from moe.data import documents
 
 CONTEXT_LENGTH = 256
 
