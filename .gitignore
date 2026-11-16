@@ -1,4 +1,4 @@
 /data/
-/tinystories_moe.pt
-/tinystories_moe_frozen.pt
-/tinystories_moe_hybrid.pt
+__pycache__/
+/checkpoints/toy_moe.pt
+/checkpoints/tinystories_moe_frozen.pt
