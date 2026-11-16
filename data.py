@@ -58,12 +58,16 @@ def get_dataloaders(tokenizer, tokenized_path, batch_size=32, train_size=None, v
     - train_size / valid_size take a random subset (fixed by the seed, so every model
     sees the same examples), and None = the whole split.
     """
-    splits = load_from_disk(tokenized_path)
+    # Read the tokenized data (~2.3 GB) into RAM once, front to back. Reading scattered rows
+    # straight from $SCRATCH (Lustre) is very slow, for both the subset copy and shuffling.
+    splits = load_from_disk(tokenized_path, keep_in_memory=True)
     train_tokenized = random_subset(splits["train"], train_size, seed)
     valid_tokenized = random_subset(splits["valid"], valid_size, seed)
     test_tokenized = splits["test"]
 
-    collate_fn = DataCollatorForLanguageModeling(tokenizer, mlm=False)
+    # Pad each batch to a multiple of 64 tokens (64/128/192/256), so torch.compile only sees
+    # a few different shapes instead of recompiling for every new batch length.
+    collate_fn = DataCollatorForLanguageModeling(tokenizer, mlm=False, pad_to_multiple_of=64)
 
     # On a CUDA GPU, worker processes prepare the next batches on the CPU while the GPU trains.
     # On the Mac, load in the main process.

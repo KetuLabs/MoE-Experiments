@@ -43,6 +43,9 @@ def setup_cuda(model, device):
     if not is_cuda(device):
         return
     torch.backends.cuda.matmul.allow_tf32 = True
+    # Training, evaluation (no_grad) and each padded length (data.py) are separate compiled
+    # versions; the default limit of 8 is too low for all of them.
+    torch._dynamo.config.recompile_limit = 32
     model.compile()
 
 
@@ -164,7 +167,7 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
         # evaluate() switches to eval mode, so switch back every epoch.
         model.train()
         batched_loss = []
-        start_time = time.perf_counter()
+        epoch_start = time.perf_counter()  # whole epoch, for metrics.csv
         for i, batch in enumerate(train_loader, 1):
             # Forward and backward pass. Passing labels to the model computes the loss.
             optimizer.zero_grad()
@@ -179,14 +182,17 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
             del outputs
             del loss
 
-            if log_every and i % log_every == 0:
+            if i == 1:
+                # Batch 1 includes compiling and warm-up, so the speed is measured from batch 2 on.
+                start_time = time.perf_counter()
+            if log_every and i % log_every == 0 and i > 1:
                 recent = sum(batched_loss[-log_every:]) / log_every       # loss over the last log_every batches
-                per_batch = (time.perf_counter() - start_time) / i       # average over the epoch so far
-                epoch_min = per_batch * n_batches / 60                   # estimated time for the whole epoch
+                per_batch = (time.perf_counter() - start_time) / (i - 1)  # average since batch 1
+                epoch_min = per_batch * n_batches / 60                    # estimated time for the whole epoch
                 print(f"epoch {epoch + 1}/{epochs}  batch {i}/{n_batches}  loss {recent:.3f}  "
                       f"{per_batch * 1000:.0f} ms/batch  epoch eta {epoch_min:.1f} min", flush=True)
 
-        elapsed = time.perf_counter() - start_time
+        elapsed = time.perf_counter() - epoch_start
 
         train_loss = sum(batched_loss) / len(batched_loss)
         valid_loss = evaluate(model, valid_loader, device)
