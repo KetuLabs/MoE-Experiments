@@ -11,10 +11,10 @@
 # (find yours with `sshare -U`), or pass --account=... here.
 
 #SBATCH --job-name=moe
-#SBATCH --gpus=h100_1g.10gb:1      # MIG slice; exact GPU names differ per cluster: sinfo -o "%G"
-#SBATCH --cpus-per-task=4
+#SBATCH --gpus=nvidia_h100_80gb_hbm3_2g.20gb:1
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
-#SBATCH --time=0-06:00             # days-hours:minutes. If it runs out, resubmit: training resumes.
+#SBATCH --time=0-00:30             # days-hours:minutes. If it runs out, resubmit: training resumes.
 #SBATCH --output=logs/%x-%j.out    # %x = job name, %j = job id
 
 set -euo pipefail
