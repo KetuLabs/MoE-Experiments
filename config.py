@@ -42,6 +42,16 @@ class RunConfig:
     num_experts_per_layer: Optional[list] = None
     top_k: int = 2
 
+    # Auxiliary router losses, each added to the LM loss scaled by its alpha (0.0 = off).
+    #   load_balance_alpha: Switch-style load-balancing loss (spread tokens evenly across experts).
+    #   router_z_alpha:     router z-loss (keeps router logits small for numerical stability).
+    load_balance_alpha: float = 0.0
+    router_z_alpha: float = 0.0
+
+    # True = train every weight. False = freeze everything except the MoE layers
+    # (routers + experts), e.g. to adapt a pretrained dense model without touching its other weights.
+    train_full_model: bool = True
+
     # Training.
     batch_size: int = 32
     # Random subset sizes; None = the whole split (train 2,119,719 / valid 10,995 / test 10,995).

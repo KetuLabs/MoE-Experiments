@@ -57,6 +57,7 @@ def main():
     history = train(
         model, train_loader, valid_loader, device, cfg.epochs, cfg.lr,
         run_dir=run_dir, resume=not args.no_resume, config=cfg, log_every=cfg.log_every,
+        load_balance_alpha=cfg.load_balance_alpha,
     )
 
     # Final numbers from the best checkpoint (lowest validation loss), on the held-out test split.

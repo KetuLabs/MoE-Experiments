@@ -49,6 +49,38 @@ def setup_cuda(model, device):
     model.compile()
 
 
+def track_balance(model):
+    """Hook every MoE router to record a Switch-Transformer load-balancing loss per layer.
+
+    Same loss as Ketu's _track_balance (cuda-optimizations, moe/packed_train.py), without Triton.
+    Each layer's value is E * sum_e(share of token choices routed to e * mean router probability
+    of e): 1 when tokens are spread evenly, larger as routing collapses onto a few experts.
+
+    Returns (balance, hooks): balance[layer] is refreshed on every training-mode forward pass
+    (eval passes leave it alone). Dense blocks are skipped. Call hook.remove() on each when done.
+    """
+    routers = [block.mlp.router for block in model.transformer.h if hasattr(block.mlp, "router")]
+    balance = [None] * len(routers)
+
+    def track(layer):
+        def hook(router, _args, output):
+            # TODO: Handle padding. data.py pads every batch (pad_to_multiple_of=64, pad = EOS), and this
+            # hook counts padded positions as real tokens in both `shares` and `probs`, so padding skews
+            # the loss. Ketu's packed data had no padding. Likely fix: pass the batch's attention_mask in
+            # and average over real tokens only.
+            if router.training:
+                logits, _, choices = output                 # (B, T, E), _, (B, T, k)
+                experts = logits.shape[-1]
+                ids = torch.arange(experts, device=logits.device)
+                shares = (choices.reshape(-1, 1) == ids).float().mean(0)    # (E,) no gradient
+                probs = logits.float().softmax(-1).mean((0, 1))             # (E,) gradient flows here
+                balance[layer] = experts * (shares * probs).sum()
+        return hook
+
+    hooks = [router.register_forward_hook(track(layer)) for layer, router in enumerate(routers)]
+    return balance, hooks
+
+
 @torch.no_grad()
 def evaluate(model, loader, device):
     """Average loss over the loader. Forward pass only."""
@@ -144,7 +176,7 @@ def prepare_run(run_dir, model, optimizer, device, resume=False, config=None):
 
 
 def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_dir=None, resume=False, config=None,
-          log_every=10):
+          log_every=10, load_balance_alpha=0.0):
     """Train for `epochs` epochs and return the per-epoch history (the model is trained in place).
 
     run_dir (optional): writes config.json, metrics.csv (after every epoch),
@@ -153,8 +185,12 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
     resume: continue from run_dir/checkpoints/last.pt if it exists.
     log_every: print a progress line every `log_every` batches (None/0 = only one line per epoch).
     Plain prints (no progress bar) so `tail -f` on a Slurm log shows where the run is.
+    load_balance_alpha: weight of the load-balancing loss (averaged over MoE layers) added to
+    the LM loss for the backward pass. 0 = off. Logged/saved losses stay the plain LM loss.
     """
     model.to(device)
+    # Hooks go on before compiling, so the compiled model includes them.
+    balance, hooks = track_balance(model) if load_balance_alpha else ([], [])
     setup_cuda(model, device)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
@@ -174,13 +210,23 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
             with autocast(device):  # forward in bf16 on CUDA; backward runs outside autocast
                 outputs = model(**to_device(batch, device), use_cache=False)  # no key-value cache (only for generation)
                 loss = outputs.loss
-            loss.backward()
+            # TODO: Check whether averaging the balance loss over layers (.mean()) is standard. The papers
+            # mostly seem to sum over layers, which only rescales alpha (mean = sum / num MoE layers), but it
+            # matters when reusing alphas from the literature. Sources to check:
+            #   - Switch Transformers, Fedus, Zoph & Shazeer (2021)
+            #   - GShard, Lepikhin et al. (2020)
+            #   - ST-MoE, Zoph et al. (2022)
+            #   - Hugging Face transformers, load_balancing_loss_func in models/mixtral/modeling_mixtral.py
+            #     (pools all layers' router logits into one calculation)
+            objective = loss + load_balance_alpha * torch.stack(balance).mean() if balance else loss
+            objective.backward()
             optimizer.step()
 
             batched_loss.append(loss.item())
 
             del outputs
             del loss
+            del objective
 
             if i == 1:
                 # Batch 1 includes compiling and warm-up, so the speed is measured from batch 2 on.
@@ -208,4 +254,6 @@ def train(model, train_loader, valid_loader, device, epochs=30, lr=0.001, run_di
                 best_valid = valid_loss
                 save_checkpoint(os.path.join(run_dir, "checkpoints", "best.pt"), model, epoch=epoch + 1)
 
+    for hook in hooks:
+        hook.remove()
     return history
