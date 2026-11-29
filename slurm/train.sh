@@ -2,10 +2,10 @@
 # Train one experiment. Submit from the repo root:
 #
 #   mkdir -p logs
-#   sbatch slurm/train.sh configs/experiments/dense.json
+#   sbatch slurm/train.sh configs/pretrained/dense.json
 #
 # Any #SBATCH line can be overridden on the command line, e.g.
-#   sbatch --time=0-12:00 --gpus=h100_2g.20gb:1 slurm/train.sh configs/experiments/dense.json
+#   sbatch --time=0-12:00 --gpus=h100_2g.20gb:1 slurm/train.sh configs/pretrained/dense.json
 #
 # Account: put `export SBATCH_ACCOUNT=def-<pi>` and `export SALLOC_ACCOUNT=def-<pi>` in ~/.bashrc
 # (find yours with `sshare -U`), or pass --account=... here.

@@ -3,8 +3,8 @@
 # Submit from the repo root; the --array range must cover the number of configs:
 #
 #   mkdir -p logs
-#   N=$(ls configs/experiments/*.json | wc -l)
-#   sbatch --array=0-$((N - 1)) slurm/array.sh configs/experiments
+#   N=$(ls configs/pretrained/*.json | wc -l)
+#   sbatch --array=0-$((N - 1)) slurm/array.sh configs/pretrained
 #
 # Task i trains the i-th config in sorted order. Resubmitting the same array resumes
 # unfinished runs (finished ones just re-evaluate and exit quickly).
