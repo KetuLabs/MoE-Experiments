@@ -1,88 +1,139 @@
-# ECE1553Project: MoE Experts
+# MoE Experts — ECE1553 Project
 
-Turns the dense feed-forward layers of [TinyStories-1M](https://huggingface.co/roneneldan/TinyStories-1M) (a small GPT-Neo) into sparse top-k Mixture-of-Experts layers, compares architectures and hyperparameters, and looks at what each expert learns.
+Large language models usually run every parameter on every token. Mixture-of-Experts (MoE) layers take a different approach: each token routes itself to only a small subset of specialized feed-forward networks.
 
-## Two ways to train
+In this project, we start from [TinyStories-1M](https://huggingface.co/roneneldan/TinyStories-1M) (a small, 8-layer GPT-Neo model) and swap its dense MLPs for sparse top-k MoE layers. From there, we pursue two goals:
 
-| | Use it for | Entry point |
-|---|---|---|
-| **Comparison runs** | Every number that goes into a comparison: dense vs. MoE, expert counts, top-k, learning rates, load-balancing weights | `run.py` + a JSON config, on the cluster with Slurm ([INSTRUCTIONS.md](INSTRUCTIONS.md)) |
-| **Notebooks** | Exploring, the per-domain experts, the Triton packed training path | `BuildMoE.ipynb`, `TrainDomains.ipynb`, `AnalyzeExperts.ipynb` |
+1. **Fairly compare architectures and training choices** — dense vs. MoE, uniform vs. varied expert counts per layer, top-k routing, auxiliary balancing losses, and backbone freezing.
+2. **Look inside the trained experts** — see whether individual experts naturally specialize in particular parts of speech, tokens, or domains like Python, math, and Gujarati Wikipedia.
 
-The notebook trainers (`moe/train.py`, `moe/fast_train.py`) pack or batch data differently and score a different validation set, so their losses are **not** comparable with `run.py`'s. Score any notebook checkpoint with `python -m moe.score` to put it on the same scale.
+---
 
-## Setup
+## How the Repo Works
 
-Python 3.11 or newer, everywhere (the cluster setup loads 3.11).
+The codebase supports two complementary workflows:
+
+- **Controlled comparison runs (`run.py`)** are built for our benchmark tables and hyperparameter sweeps on Compute Canada. Every run is driven by a small JSON config, seeds everything deterministically, and evaluates on a fixed validation and test split.
+- **Interactive notebooks (`*.ipynb`)** are built for hands-on exploration: inspecting the dense baseline, stepping through the MoE surgery, training per-domain experts with fast Triton/CUDA kernels, and visualizing what experts learn.
+
+Because the notebook trainers pack tokens or batch data differently for speed, their training losses aren't directly comparable to `run.py`. Whenever we want to put a notebook checkpoint (or the original Hugging Face dense model) onto the exact same scoreboard, we evaluate it with `python -m moe.score`.
+
+---
+
+## Getting Started
+
+The project targets **Python 3.11 or newer**. If you are running locally to explore notebooks or run tests, install the dependencies and optionally download the text corpora used by the domain notebooks:
 
 ```bash
 pip install torch transformers datasets matplotlib pandas spacy python-dotenv ipykernel
 python -m spacy download en_core_web_sm
-python -m moe.data   # TinyStories plus small samples of Wikipedia, Python, GSM8K and Gujarati Wikipedia
+python -m moe.data   # Downloads TinyStories plus Simple Wikipedia, Python, GSM8K, and Gujarati Wikipedia
 ```
 
-## Comparison runs
+If you are setting up on a **Compute Canada (Alliance) cluster** to launch Slurm jobs, follow the step-by-step cluster guide in [INSTRUCTIONS.md](INSTRUCTIONS.md).
+
+---
+
+## Running Comparison Experiments
+
+Everything in the comparison pipeline starts with a JSON config that only needs to specify the fields you want to change from the defaults in `moe/config.py`.
 
 ```bash
-python run.py --config configs/smoke.json --tokenize   # once: tokenize TinyStories (every story ends with EOS)
+# Step 1: Tokenize TinyStories once (each story ends with an EOS token)
+python run.py --config configs/smoke.json --tokenize
+
+# Step 2: Train and evaluate a configuration
 python run.py --config configs/pretrained/moe_4x8_k2.json
-python -m moe.collect runs                             # every finished run -> runs.csv and runs_by_config.csv
+
+# Step 3: Collect all finished runs into summary tables (runs.csv & runs_by_config.csv)
+python -m moe.collect runs
 ```
 
-A config lists only the settings that differ from the defaults in `moe/config.py`. For two-stage training (routers and experts first with the backbone frozen, then everything at a lower rate), set `freeze_backbone_epochs` and `unfrozen_lr`; `configs/pretrained/moe_4x8_k2_staged.json` is a starting point (rates taken from `fit_hybrid`, not yet tuned for this trainer). Each run folder holds `config.json`, `provenance.json` (git commit, GPU, start and resume times), `metrics.csv` (one row per epoch) and `results.json`.
+Each run writes its outputs to `runs/<name>/`: the exact `config.json`, a `provenance.json` log (git commit, GPU, timestamps), epoch-by-epoch `metrics.csv`, checkpoints (`last.pt` and `best.pt`), and final `results.json`. When sweeping hyperparameters like auxiliary loss weights or freezing schedules, give each config a distinct `"name"` so runs don't collide.
 
-What makes two runs comparable:
+### Why the Comparisons Are Trustworthy
 
-- **Same seed, same run.** The seed sets the model's random weights, the training subset and the order of batches, and nothing else does. A dense model and an MoE with the same seed see the same batches. Resuming after a timeout gives the same result as an uninterrupted run. (On CUDA, bf16 and atomic adds make repeats agree to about 1e-3, not bit for bit.)
-- **Same yardstick.** Validation and test losses are averaged over every scored token (each story's EOS included, padding excluded), in float32, on a validation and test split fixed for all runs.
-- **Plain loss.** `train_loss`, `valid_loss` and `test_loss` are next-token loss only. The load-balancing and z-losses are logged in their own columns, so runs with different `load_balance_alpha` compare directly.
-- **Router health.** `load_entropy` (1 = experts used evenly) and `min_expert_share` (0 = an expert is never used) show collapse that the loss alone hides.
-- **Parameter counts.** `results.json` gives total, active-per-token, and both without embeddings. Embeddings are 86% of TinyStories-1M, so compare architectures on the non-embedding counts.
-- **No silent mixing.** Resuming a run folder with changed settings stops with an error. A cache tokenized differently from the config is refused.
+A lot of small details can silently invalidate an architecture comparison, so `run.py` enforces a few safeguards out of the box:
 
-Rules for the comparison tables: train every architecture on the same data and seeds, give each the same tuning budget, tune on `best_valid_loss`, and report `test_loss` once, as the mean ± standard deviation over 3 seeds next to a dense baseline trained the same way.
+- **Same seed, same run.** A single `seed` fixes weight initialization, the training subset, and the per-epoch batch order—meaning a dense model and an MoE with the same seed see the exact same training data in the exact same order. Resuming a job after a Slurm timeout restores the scheduler and RNG states so it finishes identically to an uninterrupted run.
+- **Fixed, token-weighted evaluation.** Validation and test splits are fixed once across all seeds, every story's `EOS` token is preserved and scored, and losses are computed in `float32` averaged per real token (never skewed by batch padding).
+- **Clean separation of losses.** `train_loss`, `valid_loss`, and `test_loss` always report pure next-token cross-entropy. Load-balancing and router z-losses are computed only over real (non-padding) tokens and logged in their own columns, alongside router health metrics (`load_entropy` and `min_expert_share`) so collapsed experts can't hide behind a good loss.
+- **Honest parameter accounting.** Since token and position embeddings make up ~86% of TinyStories-1M, `results.json` breaks out total, active-per-token, and non-embedding parameter counts.
 
-### CUDA speedups
+### GPU Speedups
 
-On by default: `torch.compile` of the transformer, bf16 autocast (the router stays in float32), TF32, fused AdamW, pinned-memory loading with persistent workers, and no GPU-to-CPU sync per step. Two more are switched on per config, because they replace computation with Triton kernels:
+On CUDA, `run.py` enables `torch.compile` on the transformer body, `bf16` autocast (keeping the router, LayerNorms, and loss in `float32`), TF32, and fused AdamW automatically. If you want extra throughput for large sweeps on NVIDIA GPUs, configs can also opt into two Triton paths:
 
-- `"fused_loss": true`: the vocabulary loss without materializing the 50,257-wide logits. This saves the most memory and time on this model.
-- `"triton_experts": true`: the Triton router and expert kernels instead of the per-expert loop.
+- `"fused_loss": true` computes the 50,257-way vocabulary cross-entropy without materializing the full logits matrix.
+- `"triton_experts": true` replaces the per-expert Python loop with fused Triton router and expert kernels.
 
-Both compute what the default path computes, up to bf16 rounding. Check that on the cluster's GPU with `python -m unittest tests.test_runner_cuda` before turning them on. Each run records which path trained it.
+Both match the default PyTorch path up to `bf16` rounding; run the GPU test suite once on your cluster node before turning them on.
 
-## Notebooks
+---
 
-- `BuildMoE.ipynb`: swap the MLPs for experts, check them, and train them with a simple PyTorch loop (CPU, CUDA or MPS), or with the fast hybrid Triton path on CUDA.
-- `TrainDomains.ipynb`: one MoE per extra domain (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia) on the frozen TinyStories-1M backbone, plus one trained on all five corpora in equal amounts (`checkpoints/mixed_moe.pt`). The packed blocks it trains on let tokens attend across document boundaries.
-- `AnalyzeExperts.ipynb`: what each expert specializes in. Set `CORPUS` to analyze any checkpoint; `moe.models.load_run(run_dir)` loads a `run.py` run.
-- `experiments.ipynb`: `run.py`'s trainer, interactively.
-- `TinyStories.ipynb`: a first look inside the original dense model.
+## Notebooks & Expert Analysis
 
-## Code
+If you want to understand the model qualitatively or inspect what trained experts actually do:
 
-```
-run.py               Train one config (what the Slurm jobs run)
-configs/  slurm/     Run configs and Slurm job scripts
-moe/
-  config.py          RunConfig: every setting of a comparison run
-  dataset.py         Tokenized TinyStories, padding, seeded shuffling
-  models.py          build_model, load_run, generate
-  runner.py          Training loop, scoring, checkpoints, provenance
-  losses.py          Load-balancing and z-loss over real tokens; expert-usage statistics
-  score.py           python -m moe.score: any model on run.py's validation/test stories
-  collect.py         python -m moe.collect: all runs into one table
-  model.py           Expert, router and Mixture layers; parameter counts; checkpoint save/load
-  train.py           The notebooks' simple trainer and held-out loss
-  fast_train.py      fit / fit_hybrid: the Triton training paths
-  packed_train.py    CUDA-graph training loops and the packed token cache
-  kernels/           Triton kernels: experts.py, attention.py, loss.py, frozen_loss.py
-  data.py            Reading and downloading the text corpora
-  routing.py         Recording which experts each token is routed to
-  analyze.py         Tables and plots built from the routing records
-tests/               test_runner.py (CPU), test_runner_cuda.py and test_kernels.py (GPU)
-checkpoints/         Trained notebook weights
-data/                Downloaded text (not committed)
+- **`TinyStories.ipynb`** — Explores the original dense TinyStories-1M model before any surgery.
+- **`BuildMoE.ipynb`** — Walks through replacing the dense MLPs with `Mixture` layers, verifying sparse vs. dense equivalence, and training either locally or with the two-stage CUDA Triton trainer.
+- **`TrainDomains.ipynb`** — Trains frozen-backbone MoEs on individual corpora (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia) and on an equal mix of all five domains (`checkpoints/mixed_moe.pt`).
+- **`AnalyzeExperts.ipynb`** — Inspects token routing, part-of-speech lift, domain shifts, and expert ablation damage. Works with both `checkpoints/*.pt` and `run.py` folders via `moe.models.load_run(run_dir)`.
+- **`experiments.ipynb`** — Runs `run.py`'s trainer interactively inside Jupyter.
+
+To compare any notebook checkpoint or Hugging Face model directly against your `run.py` runs:
+
+```bash
+python -m moe.score --split both checkpoints/tinystories_moe.pt hf:roneneldan/TinyStories-1M
 ```
 
-Run the tests with `python -m unittest tests.test_runner` (CPU, offline), and on a GPU node `python -m unittest tests.test_runner_cuda tests.test_kernels`.
+---
+
+## Code Layout
+
+```text
+.
+├── run.py                      # Main CLI entry point for config-driven experiments
+├── setup.sh                    # Cluster environment setup and Hugging Face pre-download
+├── cluster_env.sh              # Module/env loader sourced by Slurm jobs and Jupyter
+├── INSTRUCTIONS.md             # Compute Canada & Slurm walkthrough
+│
+├── configs/                    # JSON run configs (smoke test, pretrained baselines)
+├── slurm/                      # sbatch scripts (tokenize, single run, job arrays)
+├── checkpoints/                # Pre-trained notebook & multi-domain MoE weights
+│
+├── moe/
+│   ├── model.py                # Core Expert, Router, Mixture layers & checkpoint helpers
+│   │
+│   ├── config.py               # RunConfig dataclass (all comparison run defaults)
+│   ├── dataset.py              # Tokenized TinyStories cache, PadCollator & seeded sampling
+│   ├── models.py               # Model builder, load_run(), and text generation
+│   ├── runner.py               # Training loop, FP32 token-weighted scoring, resume & provenance
+│   ├── losses.py               # Padding-masked load-balancing, z-loss & router health metrics
+│   ├── score.py                # CLI to score any checkpoint/HF model on the same split
+│   ├── collect.py              # CLI to aggregate runs into CSVs with seed mean/std
+│   │
+│   ├── data.py                 # Corpus downloader for TinyStories & extra domains
+│   ├── routing.py              # Token-level routing recorder & expert ablation utilities
+│   ├── analyze.py              # Specialization tables, POS lift & domain plots
+│   │
+│   ├── train.py                # Simple PyTorch trainer used in notebooks
+│   ├── fast_train.py           # Hybrid/Triton training wrapper for notebooks
+│   ├── packed_train.py         # CUDA-graph & packed-block training loops
+│   ├── compat.py               # Python 3.11 compatibility helpers
+│   └── kernels/                # Custom Triton kernels (experts, attention, vocab loss)
+│
+└── tests/
+    ├── test_runner.py          # Offline CPU tests (reproducibility, resume, padding, losses)
+    ├── test_runner_cuda.py     # GPU parity checks for fused_loss, triton_experts & compile
+    └── test_kernels.py         # Unit tests for individual Triton kernels
+```
+
+---
+
+## Running Tests
+
+```bash
+python -m unittest tests.test_runner                         # Fast, offline CPU checks
+python -m unittest tests.test_runner_cuda tests.test_kernels # GPU parity checks (run on a CUDA node)
+```
