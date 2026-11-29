@@ -31,9 +31,9 @@ JupyterHub terminal installs packages outside the environment.
 ### 2. Get the code
 
 ```bash
-git clone git@github.com:KetuLabs/ECE1553Project.git ~/ece1553-moe
+git clone git@github.com:KetuLabs/MoE-Experiments.git ~/ece1553-moe
 cd ~/ece1553-moe
-git checkout sagar
+git checkout integrate        # until it is merged into main
 ```
 
 (Cloning with `git@` needs an SSH key added to GitHub. Otherwise use the `https://` URL.)
@@ -78,8 +78,9 @@ If the environment is ever broken, rebuild it with `bash setup.sh --recreate --d
 
 ### 5. Tokenize the dataset (once)
 
-This turns the 2.1M stories into token ids and saves them to `$SCRATCH/tinystories_tok_256`, so
-training never has to do it again. It needs many CPUs and no GPU, so it runs as its own job:
+This turns the 2.1M stories into token ids (each story followed by EOS) and saves them to
+`$SCRATCH/tinystories_tok256_eos`, so training never has to do it again. A cache built by older code
+(`tinystories_tok_256`, no EOS) is refused; delete it to free the space. It needs many CPUs and no GPU, so it runs as its own job:
 
 ```bash
 mkdir -p logs                 # Slurm writes job output here; the folder must exist first
@@ -99,7 +100,7 @@ configs/*.json   →  run.py  →  runs/<run_name>/   (config.json, metrics.csv,
 ```
 
 - A **config** is a small JSON file with only the settings you want to change. Everything else uses the
-  defaults in `config.py`. To make a new experiment, copy a config and edit it.
+  defaults in `moe/config.py`. To make a new experiment, copy a config and edit it.
 - The **run folder name** is built from the settings (e.g. `moe_4-4-4-4-4-4-4-4_k2_lr0.001_s0`),
   or set `"name": "..."` in the config to choose your own.
 
@@ -116,17 +117,20 @@ When it's done, `runs/smoke/results.json` should exist and the log should end wi
 ### 7. Run one experiment
 
 ```bash
-sbatch slurm/train.sh configs/experiments/dense.json
+sbatch slurm/train.sh configs/pretrained/dense.json
 ```
 
 ### 8. Run all experiments at once (job array)
 
-Every config in `configs/experiments/` becomes its own GPU job, running in parallel:
+Every config in a folder (here `configs/pretrained/`) becomes its own GPU job, running in parallel:
 
 ```bash
-N=$(ls configs/experiments/*.json | wc -l)
-sbatch --array=0-$((N - 1)) slurm/array.sh configs/experiments
+N=$(ls configs/pretrained/*.json | wc -l)
+sbatch --array=0-$((N - 1)) slurm/array.sh configs/pretrained
 ```
+
+For a sweep, generate one config per setting and seed into a new folder (give each a distinct `"name"`),
+then submit that folder.
 
 ### Changing the job's resources
 
@@ -134,7 +138,7 @@ The `#SBATCH` lines at the top of each `slurm/*.sh` file set the defaults. Overr
 you submit:
 
 ```bash
-sbatch --time=0-03:00 slurm/train.sh configs/experiments/dense.json     # more time
+sbatch --time=0-03:00 slurm/train.sh configs/pretrained/dense.json      # more time
 sbatch --gpus=h100_2g.20gb:1 slurm/train.sh configs/...                  # bigger GPU slice
 ```
 
@@ -164,21 +168,38 @@ epoch takes. Shorter jobs start sooner.
 The training log prints a line every `log_every` batches:
 
 ```
-epoch 1/5  batch 100/20000  loss 4.812  198 ms/batch  epoch eta 66.0 min
+epoch 1/5  batch 100/20000  loss 4.812  lr 9.98e-04  198 ms/batch  epoch eta 66.0 min
 epoch 1/5 done  train 3.1034  valid 2.9451  time 65.2 min
+```
+
+### Before turning on the CUDA speedups
+
+`fused_loss` and `triton_experts` (see the README) replace computation with Triton kernels. Check once per
+cluster, in an interactive GPU session, that they match the default path:
+
+```bash
+salloc --gpus=nvidia_h100_80gb_hbm3_2g.20gb:1 --cpus-per-task=4 --mem=16G --time=0-00:30
+source cluster_env.sh
+python -m unittest tests.test_runner_cuda tests.test_kernels
 ```
 
 ## Results and resuming
 
 Each run folder `runs/<run_name>/` contains:
 - `config.json`: the exact settings used.
-- `metrics.csv`: train and validation loss per epoch.
+- `metrics.csv`: per epoch: train and validation loss, router losses, expert usage, learning rate, tokens seen.
 - `checkpoints/last.pt`: the latest weights and optimizer state, used for resuming.
 - `checkpoints/best.pt`: the epoch with the lowest validation loss.
-- `results.json`: test loss and perplexity of `best.pt`, written at the end.
+- `provenance.json`: the git commit, GPU and time of every start and resume.
+- `results.json`: validation and test loss of `best.pt`, expert usage and parameter counts, written at the end.
+
+Collect every finished run into one table (and seed averages) with `python -m moe.collect runs`.
+Score a notebook checkpoint or the dense baseline on the same stories with
+`python -m moe.score --split both checkpoints/tinystories_moe.pt hf:roneneldan/TinyStories-1M`.
 
 **If a job runs out of time** (state `TIMEOUT`), submit the exact same command again. It picks up from
-the last finished epoch. To start a run over instead, delete its `runs/<run_name>/` folder.
+the last finished epoch, and ends exactly as an uninterrupted run would. If the config changed in the
+meantime, it stops with an error instead of mixing two experiments. To start a run over instead, delete its `runs/<run_name>/` folder.
 
 ## Using Jupyter instead (optional)
 

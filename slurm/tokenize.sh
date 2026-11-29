@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time: tokenize the dataset to $SCRATCH/tinystories_tok_256 on a CPU-only node.
+# One-time: tokenize the dataset to $SCRATCH/tinystories_tok256_eos on a CPU-only node.
 # Needs the HF cache filled first (setup.sh --download on the login node). Submit from the repo root:
 #
 #   mkdir -p logs
