@@ -1,4 +1,11 @@
 /data/
 __pycache__/
+.ipynb_checkpoints/
+.env
+.DS_Store
+archive/
+logs/
+runs/*/checkpoints/
+tinystories_tok_*/
 /checkpoints/toy_moe.pt
 /checkpoints/tinystories_moe_frozen.pt

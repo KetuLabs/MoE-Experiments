@@ -1,0 +1,8 @@
+{
+  "name": "smoke",
+  "train_size": 3200,
+  "valid_size": 320,
+  "batch_size": 16,
+  "epochs": 1,
+  "log_every": 20
+}
