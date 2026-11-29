@@ -29,7 +29,7 @@ python run.py --config configs/pretrained/moe_4x8_k2.json
 python -m moe.collect runs                             # every finished run -> runs.csv and runs_by_config.csv
 ```
 
-A config lists only the settings that differ from the defaults in `moe/config.py`. Each run folder holds `config.json`, `provenance.json` (git commit, GPU, start and resume times), `metrics.csv` (one row per epoch) and `results.json`.
+A config lists only the settings that differ from the defaults in `moe/config.py`. For two-stage training (routers and experts first with the backbone frozen, then everything at a lower rate), set `freeze_backbone_epochs` and `unfrozen_lr`; `configs/pretrained/moe_4x8_k2_staged.json` is a starting point (rates taken from `fit_hybrid`, not yet tuned for this trainer). Each run folder holds `config.json`, `provenance.json` (git commit, GPU, start and resume times), `metrics.csv` (one row per epoch) and `results.json`.
 
 What makes two runs comparable:
 

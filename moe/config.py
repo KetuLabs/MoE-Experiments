@@ -23,7 +23,7 @@ LR_SCHEDULES = ("cosine", "constant")
 NAME_TAGS = (("batch_size", "bs"), ("epochs", "ep"), ("train_size", "n"), ("lr_schedule", ""),
              ("warmup_fraction", "wu"), ("weight_decay", "wd"), ("grad_clip", "clip"),
              ("load_balance_alpha", "lb"), ("router_z_alpha", "z"), ("train_full_model", "full"),
-             ("freeze_backbone_epochs", "frz"))
+             ("freeze_backbone_epochs", "frz"), ("unfrozen_lr", "ulr"))
 
 
 @dataclass
@@ -50,6 +50,8 @@ class RunConfig:
     # Number of experts per layer let's us choose if it's original model or MoE.
     # top_k let's us choose how many experts to activate at each layer.
     # TODO: Make top_k customizable per layer.
+    # TODO: Expert width (replace_mlps' hidden_dim; default 2 x 64 = 128, half the dense MLP's 256), for
+    #       parameter-matched comparisons such as 8 narrow experts vs. 4 wide ones.
     pretrained: bool = False
     num_experts_per_layer: Optional[list] = None
     top_k: int = 2
@@ -61,10 +63,14 @@ class RunConfig:
     load_balance_alpha: float = 0.01
     router_z_alpha: float = 0.0
 
-    # What trains. train_full_model=False trains only the MoE layers (routers + experts) for the whole
-    # run. freeze_backbone_epochs=N trains only the MoE layers for the first N epochs, then everything.
+    # What trains. train_full_model=False trains only the MoE layers (routers + experts) for the whole run.
+    # Two-stage training: freeze_backbone_epochs=N trains only the MoE layers (fresh routers and experts,
+    # at `lr`) for the first N epochs, then unfreezes everything at `unfrozen_lr` (None = `lr`). Each stage
+    # gets its own warmup and schedule, because the new experts want a much higher rate than the
+    # pretrained backbone (fit_hybrid used 2.4e-3 frozen, 6e-5 unfrozen).
     train_full_model: bool = True
     freeze_backbone_epochs: int = 0
+    unfrozen_lr: Optional[float] = None
 
     # Training.
     batch_size: int = 32
@@ -73,7 +79,7 @@ class RunConfig:
     valid_size: Optional[int] = None
     epochs: int = 5
     lr: float = 1e-3
-    # "cosine": linear warmup over warmup_fraction of all steps, then cosine decay to 0.
+    # "cosine": linear warmup over warmup_fraction of all steps (of each stage), then cosine decay to 0.
     # "constant": the same warmup, then constant.
     lr_schedule: str = "cosine"
     warmup_fraction: float = 0.05
@@ -105,6 +111,13 @@ class RunConfig:
             raise ValueError(f"top_k={self.top_k} needs 1 <= top_k <= every layer's expert count")
         if self.num_experts_per_layer is None and (not self.train_full_model or self.freeze_backbone_epochs):
             raise ValueError("A dense model has no MoE layers to train on their own")
+        if self.freeze_backbone_epochs and not self.train_full_model:
+            raise ValueError("freeze_backbone_epochs needs train_full_model=True (it unfreezes the backbone later)")
+        if self.freeze_backbone_epochs >= self.epochs and self.freeze_backbone_epochs:
+            raise ValueError("freeze_backbone_epochs must be smaller than epochs; use train_full_model=False "
+                             "to keep the backbone frozen for the whole run")
+        if self.unfrozen_lr is not None and not self.freeze_backbone_epochs:
+            raise ValueError("unfrozen_lr only applies with freeze_backbone_epochs > 0")
 
     def run_name(self):
         """`name` if given, otherwise built from the settings, e.g. dense_lr0.001_s0 or
