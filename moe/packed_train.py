@@ -6,7 +6,7 @@ fit_stories: right-padded story batches, full model, trainable tied head.
 
 import hashlib
 from fractions import Fraction
-from itertools import batched, islice
+from itertools import islice
 from math import cos, pi
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -15,6 +15,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
+from moe.compat import batched
 from moe.kernels.frozen_loss import frozen_cross_entropy
 
 

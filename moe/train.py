@@ -1,9 +1,10 @@
 """A small plain-PyTorch trainer for the MoE. Runs anywhere: CPU, CUDA or Apple MPS."""
 
-from itertools import batched, islice
+from itertools import islice
 
 import torch
 
+from moe.compat import batched
 from moe.model import Mixture
 
 CONTEXT_LENGTH = 256
