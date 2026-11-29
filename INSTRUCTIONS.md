@@ -101,8 +101,10 @@ configs/*.json   →  run.py  →  runs/<run_name>/   (config.json, metrics.csv,
 
 - A **config** is a small JSON file with only the settings you want to change. Everything else uses the
   defaults in `moe/config.py`. To make a new experiment, copy a config and edit it.
-- The **run folder name** is built from the settings (e.g. `moe_4-4-4-4-4-4-4-4_k2_lr0.001_s0`),
-  or set `"name": "..."` in the config to choose your own.
+- The **run folder name** is built from the settings (e.g. `moe_4-4-4-4-4-4-4-4_k2_lr0.001_lb0_s0`:
+  swept settings such as `load_balance_alpha` appear only when they differ from the default), or set
+  `"name": "..."` in the config to choose your own. Two configs that would share a folder stop with an
+  error instead of overwriting each other; give them distinct names.
 
 ### 6. Smoke test first (a few minutes)
 

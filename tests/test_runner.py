@@ -191,6 +191,21 @@ class Losses(TinyRun):
             total, tokens = lm_loss_sum(self.model, batch)
             torch.testing.assert_close(total / tokens, expected)
 
+    def test_score_uses_pytorch_experts(self):
+        mixtures = [module for module in self.model.modules() if isinstance(module, Mixture)]
+        seen = []
+        hooks = [module.register_forward_pre_hook(lambda module, _: seen.append(module.use_triton))
+                 for module in mixtures]
+        for module in mixtures:
+            module.use_triton = True  # as after training with triton_experts
+        _, valid_loader, _ = loaders_for(self.config(), TOKENIZER)
+        score(self.model, valid_loader, "cpu")
+        for hook in hooks:
+            hook.remove()
+        self.assertTrue(seen)
+        self.assertFalse(any(seen))
+        self.assertTrue(all(module.use_triton for module in mixtures))  # restored for further training
+
     def test_score_ignores_batching(self):
         scores = []
         for batch_size in (1, 7):
@@ -275,6 +290,15 @@ class Accounting(unittest.TestCase):
         summary, = summarize(varying, rows)
         self.assertEqual(summary["seeds"], 2)
         self.assertAlmostEqual(summary["best_valid_loss_mean"], 2.1)
+
+    def test_run_names_tell_sweeps_apart(self):
+        base = dict(tokenized_path=".", num_experts_per_layer=[4] * 8)
+        self.assertEqual(RunConfig(**base).run_name(), "moe_4-4-4-4-4-4-4-4_k2_lr0.001_s0")
+        names = {RunConfig(**base, **change).run_name() for change in (
+            {}, {"load_balance_alpha": 0.0}, {"router_z_alpha": 1e-3}, {"train_full_model": False},
+            {"freeze_backbone_epochs": 1}, {"lr_schedule": "constant"}, {"batch_size": 64}, {"seed": 1})}
+        self.assertEqual(len(names), 8)
+        self.assertEqual(RunConfig(**base, name="mine").run_name(), "mine")
 
     def test_config_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:

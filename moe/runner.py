@@ -135,12 +135,19 @@ def score(model, loader, device, recorder=None):
     Each token counts once, whatever the batch size or padding (the average of per-batch
     averages would weight short batches more). Returns {"loss", "tokens", "shares",
     "load_entropy", "min_expert_share"}; the last three describe routing (see load_summary).
+
+    Always uses the PyTorch router and experts, also when training used triton_experts (bf16
+    kernels), so a run's own scores match `python -m moe.score` on its checkpoint exactly.
     """
     model.to(device)
     model.eval()
     own_recorder = recorder is None
     if own_recorder:
         recorder = RouterRecorder(model)
+    mixtures = [module for module in model.modules() if isinstance(module, Mixture)]
+    triton = [module.use_triton for module in mixtures]
+    for module in mixtures:
+        module.use_triton = False
     total, tokens, counts = 0.0, 0, None  # summed on the CPU in float64 (MPS has no float64)
     try:
         for batch in loader:
@@ -153,6 +160,8 @@ def score(model, loader, device, recorder=None):
                 counts = batch_counts if counts is None else [a + b for a, b in zip(counts, batch_counts)]
                 recorder.clear()
     finally:
+        for module, enabled in zip(mixtures, triton):
+            module.use_triton = enabled
         if own_recorder:
             recorder.remove()
     counts = [c.cpu() for c in counts] if counts else []
