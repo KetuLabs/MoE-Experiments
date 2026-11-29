@@ -13,7 +13,7 @@ The notebook trainers (`moe/train.py`, `moe/fast_train.py`) pack or batch data d
 
 ## Setup
 
-Python 3.12 or newer for the notebooks (`moe/train.py` uses `itertools.batched`); `run.py` also runs on 3.11, which the cluster setup uses.
+Python 3.11 or newer, everywhere (the cluster setup loads 3.11).
 
 ```bash
 pip install torch transformers datasets matplotlib pandas spacy python-dotenv ipykernel

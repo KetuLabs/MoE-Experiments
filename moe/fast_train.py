@@ -1,6 +1,6 @@
 """Fast MoE training on CUDA with the Triton kernels: `python -m moe.fast_train`."""
 
-from itertools import batched, islice
+from itertools import islice
 from random import Random
 from time import perf_counter
 
@@ -9,6 +9,7 @@ import torch
 from dotenv import load_dotenv
 from transformers import AutoTokenizer, GPTNeoConfig, GPTNeoForCausalLM
 
+from moe.compat import batched
 from moe.data import DATA_DIR, HELD_OUT, documents
 from moe.model import Mixture, replace_mlps, save_checkpoint
 
