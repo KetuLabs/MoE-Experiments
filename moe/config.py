@@ -15,6 +15,12 @@ def available_cpus():
     return os.cpu_count() or 1                        # macOS
 
 
+# Settings that don't change what is trained or how it is scored. Every other field must match
+# before a run folder may be resumed (see runner.check_same_run).
+RUNTIME_FIELDS = ("name", "runs_root", "tokenized_path", "num_proc", "log_every")
+LR_SCHEDULES = ("cosine", "constant")
+
+
 @dataclass
 class RunConfig:
     # Model and data sources.
@@ -22,16 +28,17 @@ class RunConfig:
     tokenizer_name: str = "EleutherAI/gpt-neo-125M"
     dataset_name: str = "roneneldan/TinyStories"
 
-    # Tokenization, and where tokenized data is stored (so it doesn't have to be mapped everytime)
+    # Tokenization, and where tokenized data is stored (so it doesn't have to be mapped every time).
+    # None = $SCRATCH/tinystories_tok<max_length>_eos. "_eos": stories end with EOS (older caches don't).
     max_length: int = 256
-    tokenized_path: str = field(
-        default_factory=lambda: os.path.join(os.environ.get("SCRATCH", "."), "tinystories_tok_256")
-    )
+    tokenized_path: Optional[str] = None
 
     # Number of processors to use for tokenization (one-time process).
     num_proc: int = field(default_factory=available_cpus)
 
-    # Seed for the valid/test split and the random train/valid subsets.
+    # One seed for everything that varies between repeats of a run: model initialization,
+    # the random training subset and the order of batches. The valid/test split and the
+    # validation subset never depend on it, so every run is scored on the same stories.
     seed: int = 0
 
     # Pretrained allows us to choose whether to start from scratch or not.
@@ -42,6 +49,18 @@ class RunConfig:
     num_experts_per_layer: Optional[list] = None
     top_k: int = 2
 
+    # Router losses added to the LM loss, each scaled by its alpha (0 = off). Logged losses stay the
+    # plain LM loss, so runs with different alphas compare directly.
+    #   load_balance_alpha: Switch-style load balancing (1.0 = tokens spread evenly), mean over MoE layers.
+    #   router_z_alpha:     router z-loss (mean squared log-sum-exp of the router logits), mean over layers.
+    load_balance_alpha: float = 0.01
+    router_z_alpha: float = 0.0
+
+    # What trains. train_full_model=False trains only the MoE layers (routers + experts) for the whole
+    # run. freeze_backbone_epochs=N trains only the MoE layers for the first N epochs, then everything.
+    train_full_model: bool = True
+    freeze_backbone_epochs: int = 0
+
     # Training.
     batch_size: int = 32
     # Random subset sizes; None = the whole split (train 2,119,719 / valid 10,995 / test 10,995).
@@ -49,12 +68,38 @@ class RunConfig:
     valid_size: Optional[int] = None
     epochs: int = 5
     lr: float = 1e-3
+    # "cosine": linear warmup over warmup_fraction of all steps, then cosine decay to 0.
+    # "constant": the same warmup, then constant.
+    lr_schedule: str = "cosine"
+    warmup_fraction: float = 0.05
+    weight_decay: float = 0.01
+    grad_clip: Optional[float] = 1.0   # max gradient norm; None = no clipping
+
+    # CUDA speedups. Both compute the same thing as the default path (tests/test_runner_cuda.py
+    # checks it). They are recorded in config.json so every run shows which path trained it.
+    #   fused_loss:     Triton vocabulary loss that never materializes the logits (64-wide models).
+    #   triton_experts: Triton router and expert kernels instead of the per-expert PyTorch loop.
+    fused_loss: bool = False
+    triton_experts: bool = False
+
     # Print a progress line every log_every batches (0 = only one line per epoch).
     log_every: int = 10
 
     # Run naming. name=None builds one from the settings (see run_name()).
     name: Optional[str] = None
     runs_root: str = "runs"
+
+    def __post_init__(self):
+        if self.tokenized_path is None:
+            self.tokenized_path = os.path.join(os.environ.get("SCRATCH", "."), f"tinystories_tok{self.max_length}_eos")
+        if self.lr_schedule not in LR_SCHEDULES:
+            raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}, got {self.lr_schedule!r}")
+        if not 0 <= self.warmup_fraction < 1:
+            raise ValueError(f"warmup_fraction must be in [0, 1), got {self.warmup_fraction}")
+        if self.num_experts_per_layer is not None and not 1 <= self.top_k <= min(self.num_experts_per_layer):
+            raise ValueError(f"top_k={self.top_k} needs 1 <= top_k <= every layer's expert count")
+        if self.num_experts_per_layer is None and (not self.train_full_model or self.freeze_backbone_epochs):
+            raise ValueError("A dense model has no MoE layers to train on their own")
 
     def run_name(self):
         """`name` if given, otherwise e.g. dense_lr0.001_s0 or moe_4-4-4-2-4-8-4-4_k2_lr0.001_s0."""

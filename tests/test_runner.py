@@ -1,0 +1,291 @@
+"""The guarantees comparisons rest on: same seed -> same run, resuming changes nothing, padding
+changes nothing, scoring doesn't depend on batching. CPU only, offline: python -m unittest tests.test_runner
+"""
+
+import json
+import os
+import tempfile
+import unittest
+
+import torch
+
+from moe.collect import summarize, table
+from moe.config import RunConfig
+from moe.dataset import PadCollator, check_tokenized, EpochShuffle, loaders_for, tokenized_meta
+from moe.losses import RouterRecorder, load_balance_loss, router_z_loss
+from moe.model import Mixture, Router, count_parameters, parameter_counts
+from moe.models import build_model, load_run
+from moe.runner import lm_loss, lm_loss_sum, score, set_seed, train
+from tests._tiny import EOS, TOKENIZER, run_config, write_tokenized
+
+TIMING = {"time_s", "tokens_per_s"}
+
+
+def state(model):
+    return {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+
+
+def assert_same_state(test, a, b):
+    test.assertEqual(a.keys(), b.keys())
+    for name in a:
+        torch.testing.assert_close(a[name], b[name], rtol=0, atol=0, msg=name)
+
+
+def comparable(history):
+    return [{key: value for key, value in row.items() if key not in TIMING} for row in history]
+
+
+class TinyRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        write_tokenized(self.dir)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def config(self, **overrides):
+        return run_config(self.dir, **overrides)
+
+    def fit(self, cfg, run_dir=None, resume=False, stop_after_epochs=None):
+        set_seed(cfg.seed)
+        train_loader, valid_loader, _ = loaders_for(cfg, TOKENIZER)
+        model = build_model(cfg)
+        history = train(model, train_loader, valid_loader, "cpu", cfg, run_dir=run_dir, resume=resume,
+                        stop_after_epochs=stop_after_epochs)
+        return model, history
+
+    def batch(self, lengths=(5, 40, 17)):
+        rows = [{"input_ids": list(range(1, n)) + [EOS]} for n in lengths]
+        return PadCollator(EOS)(rows)
+
+
+class Reproducibility(TinyRun):
+    def test_same_seed_same_run(self):
+        model_a, history_a = self.fit(self.config())
+        model_b, history_b = self.fit(self.config())
+        self.assertEqual(comparable(history_a), comparable(history_b))
+        assert_same_state(self, state(model_a), state(model_b))
+
+    def test_initialization_depends_only_on_config(self):
+        cfg = self.config()
+        torch.manual_seed(123)  # whatever the caller did with the global generator before
+        a = state(build_model(cfg))
+        torch.manual_seed(456)
+        b = state(build_model(cfg))
+        assert_same_state(self, a, b)
+
+    def test_different_seed_different_run(self):
+        _, history_a = self.fit(self.config(seed=0))
+        _, history_b = self.fit(self.config(seed=1))
+        self.assertNotEqual(history_a[-1]["valid_loss"], history_b[-1]["valid_loss"])
+
+    def test_resume_matches_uninterrupted(self):
+        cfg = self.config()
+        whole, history_whole = self.fit(cfg, run_dir=os.path.join(self.dir, "whole"))
+        split_dir = os.path.join(self.dir, "split")
+        self.fit(cfg, run_dir=split_dir, stop_after_epochs=1)
+        resumed, history_resumed = self.fit(cfg, run_dir=split_dir, resume=True)
+        self.assertEqual(comparable(history_whole), comparable(history_resumed))
+        assert_same_state(self, state(whole), state(resumed))
+        with open(os.path.join(split_dir, "provenance.json")) as f:
+            self.assertEqual([entry["start_epoch"] for entry in json.load(f)], [0, 1])
+
+    def test_resume_refuses_changed_settings(self):
+        run_dir = os.path.join(self.dir, "run")
+        self.fit(self.config(), run_dir=run_dir, stop_after_epochs=1)
+        with self.assertRaisesRegex(ValueError, "lr"):
+            self.fit(self.config(lr=1e-2), run_dir=run_dir, resume=True)
+
+    def test_data_order_ignores_model(self):
+        cfg = self.config()
+        set_seed(0)
+        loader, _, _ = loaders_for(cfg, TOKENIZER)
+        first = [batch["input_ids"] for batch in loader]
+        torch.rand(1000)  # e.g. a bigger model drawing more random numbers at initialization
+        second = [batch["input_ids"] for batch in loader]
+        for a, b in zip(first, second):
+            torch.testing.assert_close(a, b)
+
+    def test_epoch_shuffle(self):
+        def order(seed, epoch):
+            sampler = EpochShuffle(50, seed)
+            sampler.set_epoch(epoch)
+            return list(sampler)
+
+        self.assertEqual(order(0, 1), order(0, 1))
+        self.assertNotEqual(order(0, 0), order(0, 1))
+        self.assertNotEqual(order(0, 1), order(1, 0))
+
+
+class Data(TinyRun):
+    def test_collator_scores_eos_and_masks_padding(self):
+        batch = self.batch((3, 70))
+        self.assertEqual(batch["input_ids"].shape, (2, 128))
+        self.assertEqual(batch["labels"][0, 2].item(), EOS)            # the story's own EOS is scored
+        self.assertTrue((batch["labels"][0, 3:] == -100).all())        # padding (also EOS) is not
+        torch.testing.assert_close(batch["labels"] != -100, batch["attention_mask"].bool())
+
+    def test_stale_cache_refused(self):
+        path = os.path.join(self.dir, "tokenized")
+        check_tokenized(path, tokenized_meta("tiny", "tiny-tokenizer", 70))
+        with self.assertRaisesRegex(ValueError, "max_length"):
+            check_tokenized(path, tokenized_meta("tiny", "tiny-tokenizer", 256))
+        os.remove(os.path.join(path, "moe_tokenized.json"))
+        with self.assertRaisesRegex(ValueError, "older code"):
+            check_tokenized(path, tokenized_meta("tiny", "tiny-tokenizer", 70))
+
+
+class Losses(TinyRun):
+    def setUp(self):
+        super().setUp()
+        torch.manual_seed(0)
+        self.model = build_model(self.config()).eval()
+        self.recorder = RouterRecorder(self.model)
+
+    def router_outputs(self, batch):
+        with torch.no_grad():
+            self.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"])
+        outputs = self.recorder.outputs
+        self.recorder.clear()
+        return outputs
+
+    def test_router_losses_ignore_padding(self):
+        lengths = (5, 40, 17)
+        padded = self.router_outputs(self.batch(lengths))
+        mask = self.batch(lengths)["attention_mask"]
+        # The same stories one at a time, without padding: concatenate their real tokens.
+        alone = [self.router_outputs(self.batch((n,))) for n in lengths]
+        for layer, (logits, choices) in enumerate(padded):
+            real_logits = torch.cat([row[layer][0][0, :n] for row, n in zip(alone, lengths)])
+            real_choices = torch.cat([row[layer][1][0, :n] for row, n in zip(alone, lengths)])
+            ones = torch.ones(len(real_logits))
+            torch.testing.assert_close(load_balance_loss(logits, choices, mask),
+                                       load_balance_loss(real_logits, real_choices, ones))
+            torch.testing.assert_close(router_z_loss(logits, mask), router_z_loss(real_logits, ones))
+
+    def test_balance_matches_packed_formula(self):
+        logits, choices = self.router_outputs(self.batch((64, 64)))[0]
+        experts = logits.shape[-1]
+        shares = (choices.reshape(-1, 1) == torch.arange(experts)).float().mean(0)
+        expected = experts * (shares * logits.softmax(-1).mean((0, 1))).sum()  # packed_train._track_balance
+        torch.testing.assert_close(load_balance_loss(logits, choices, torch.ones(choices.shape[:2])), expected)
+
+    def test_even_routing_gives_one(self):
+        logits = torch.zeros(8, 4)
+        choices = torch.tensor([[0, 1], [2, 3]] * 4)
+        self.assertAlmostEqual(load_balance_loss(logits, choices, torch.ones(8)).item(), 1.0, places=6)
+
+    def test_router_is_float32_under_autocast(self):
+        router = Router(16, 4, 2)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            logits, weights, _ = router(torch.randn(3, 16))
+        self.assertEqual(logits.dtype, torch.float32)
+        self.assertEqual(weights.dtype, torch.float32)
+
+    def test_lm_loss_matches_hugging_face(self):
+        batch = self.batch()
+        with torch.no_grad():
+            expected = self.model(**batch).loss
+            torch.testing.assert_close(lm_loss(self.model, batch), expected)
+            total, tokens = lm_loss_sum(self.model, batch)
+            torch.testing.assert_close(total / tokens, expected)
+
+    def test_score_ignores_batching(self):
+        scores = []
+        for batch_size in (1, 7):
+            cfg = self.config(batch_size=batch_size)
+            _, valid_loader, _ = loaders_for(cfg, TOKENIZER)
+            scores.append(score(self.model, valid_loader, "cpu"))
+        self.assertAlmostEqual(scores[0]["loss"], scores[1]["loss"], places=5)
+        self.assertEqual(scores[0]["tokens"], scores[1]["tokens"])
+        self.assertEqual(scores[0]["shares"], scores[1]["shares"])
+
+
+class Training(TinyRun):
+    def test_experts_only_freezes_the_rest(self):
+        cfg = self.config(train_full_model=False)
+        model, _ = self.fit(cfg)
+        torch.manual_seed(cfg.seed)
+        initial = state(build_model(cfg))
+        for name, tensor in state(model).items():
+            changed = not torch.equal(tensor, initial[name])
+            self.assertEqual(changed, ".mlp." in name, name)
+
+    def test_freeze_backbone_epochs(self):
+        cfg = self.config(freeze_backbone_epochs=1)
+        initial = state(build_model(cfg))
+        run_dir = os.path.join(self.dir, "run")
+        after_one, _ = self.fit(cfg, run_dir=run_dir, stop_after_epochs=1)
+        self.assertTrue(torch.equal(state(after_one)["transformer.wte.weight"], initial["transformer.wte.weight"]))
+        after_two, _ = self.fit(cfg, run_dir=run_dir, resume=True)
+        self.assertFalse(torch.equal(state(after_two)["transformer.wte.weight"], initial["transformer.wte.weight"]))
+
+    def test_logs_router_health(self):
+        _, history = self.fit(self.config(epochs=1))
+        row = history[-1]
+        self.assertGreaterEqual(row["balance_loss"], 1.0 - 1e-6)
+        self.assertTrue(0 < row["load_entropy"] <= 1)
+        self.assertEqual(row["steps"], 6)  # 48 stories / batch 8
+        self.assertGreater(row["tokens_seen"], 0)
+
+    def test_dense_run(self):
+        _, history = self.fit(self.config(num_experts_per_layer=None, epochs=1))
+        self.assertIsNone(history[-1]["balance_loss"])
+
+    def test_load_run_round_trip(self):
+        cfg = self.config(epochs=1)
+        run_dir = cfg.run_dir()
+        model, _ = self.fit(cfg, run_dir=run_dir)
+        loaded, loaded_cfg = self.load(run_dir)
+        self.assertEqual(loaded_cfg, cfg)
+        batch = self.batch()
+        model.eval()
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(**batch).logits, model(**batch).logits)
+
+    def load(self, run_dir):
+        from unittest import mock
+
+        with mock.patch("moe.dataset.get_tokenizer", return_value=TOKENIZER):
+            model, _, cfg = load_run(run_dir, checkpoint="last")
+        return model, cfg
+
+
+class Accounting(unittest.TestCase):
+    def test_parameter_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_tokenized(directory, sizes=(1, 1, 1))
+            dense = build_model(run_config(directory, num_experts_per_layer=None))
+            moe = build_model(run_config(directory))
+        dense_counts = parameter_counts(dense)
+        self.assertEqual(dense_counts["active"], dense_counts["total"])
+        embeddings = count_parameters(dense.transformer.wte) + count_parameters(dense.transformer.wpe)
+        self.assertEqual(dense_counts["non_embedding"], dense_counts["total"] - embeddings)
+        counts = parameter_counts(moe)
+        first, second = [module for module in moe.modules() if isinstance(module, Mixture)]
+        self.assertEqual(counts["total"] - counts["active"], count_parameters(first.experts) // 2)  # 2 of 4 idle
+        self.assertEqual(second.num_experts, second.router.k)                                       # all active
+
+    def test_collect_averages_seeds(self):
+        runs = [(f"run{seed}", {"seed": seed, "lr": 0.001, "name": None}, {"best_valid_loss": loss, "test_loss": loss})
+                for seed, loss in ((0, 2.0), (1, 2.2))]
+        varying, rows = table(runs)
+        self.assertEqual(varying, ["seed"])
+        summary, = summarize(varying, rows)
+        self.assertEqual(summary["seeds"], 2)
+        self.assertAlmostEqual(summary["best_valid_loss_mean"], 2.1)
+
+    def test_config_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = RunConfig(tokenized_path=directory, num_experts_per_layer=[4] * 8)
+            cfg.save(os.path.join(directory, "c.json"))
+            self.assertEqual(RunConfig.load(os.path.join(directory, "c.json")), cfg)
+        with self.assertRaises(ValueError):
+            RunConfig(num_experts_per_layer=None, train_full_model=False)
+        with self.assertRaises(ValueError):
+            RunConfig(lr_schedule="linear")
+
+
+if __name__ == "__main__":
+    unittest.main()
