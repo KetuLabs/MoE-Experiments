@@ -43,7 +43,7 @@ def setup_cuda(model, device):
     if not is_cuda(device):
         return
     torch.backends.cuda.matmul.allow_tf32 = True
-    # Training, evaluation (no_grad) and each padded length (data.py) are separate compiled
+    # Training, evaluation (no_grad) and each padded length (moe/dataset.py) are separate compiled
     # versions; the default limit of 8 is too low for all of them.
     torch._dynamo.config.recompile_limit = 32
     model.compile()

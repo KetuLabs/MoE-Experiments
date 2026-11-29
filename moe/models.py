@@ -3,7 +3,7 @@
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from moe import replace_mlps
+from moe.model import replace_mlps
 
 
 def get_device():
