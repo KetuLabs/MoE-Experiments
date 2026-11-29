@@ -2,7 +2,7 @@
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Optional
 
 
@@ -19,6 +19,11 @@ def available_cpus():
 # before a run folder may be resumed (see runner.check_same_run).
 RUNTIME_FIELDS = ("name", "runs_root", "tokenized_path", "num_proc", "log_every")
 LR_SCHEDULES = ("cosine", "constant")
+# Settings people sweep, and their short tag in automatic run names (added only when not the default).
+NAME_TAGS = (("batch_size", "bs"), ("epochs", "ep"), ("train_size", "n"), ("lr_schedule", ""),
+             ("warmup_fraction", "wu"), ("weight_decay", "wd"), ("grad_clip", "clip"),
+             ("load_balance_alpha", "lb"), ("router_z_alpha", "z"), ("train_full_model", "full"),
+             ("freeze_backbone_epochs", "frz"))
 
 
 @dataclass
@@ -102,7 +107,11 @@ class RunConfig:
             raise ValueError("A dense model has no MoE layers to train on their own")
 
     def run_name(self):
-        """`name` if given, otherwise e.g. dense_lr0.001_s0 or moe_4-4-4-2-4-8-4-4_k2_lr0.001_s0."""
+        """`name` if given, otherwise built from the settings, e.g. dense_lr0.001_s0 or
+        pt_moe_4-4-4-2-4-8-4-4_k2_lr0.001_lb0_frz1_s0. Swept settings (NAME_TAGS) appear only when
+        they differ from the default. Anything else that differs (e.g. fused_loss) is not in the
+        name: two such runs would share a folder, and resuming stops with an error (set "name").
+        """
         if self.name is not None:
             return self.name
         if self.num_experts_per_layer is None:
@@ -111,7 +120,9 @@ class RunConfig:
             model = "moe_" + "-".join(str(n) for n in self.num_experts_per_layer) + f"_k{self.top_k}"
         if self.pretrained:
             model = "pt_" + model
-        return f"{model}_lr{self.lr:g}_s{self.seed}"
+        defaults = {f.name: f.default for f in fields(self)}
+        tags = [f"{tag}{_short(getattr(self, key))}" for key, tag in NAME_TAGS if getattr(self, key) != defaults[key]]
+        return "_".join([model, f"lr{self.lr:g}", *tags, f"s{self.seed}"])
 
     def run_dir(self):
         return os.path.join(self.runs_root, self.run_name())
@@ -124,3 +135,11 @@ class RunConfig:
     def load(cls, path):
         with open(path) as f:
             return cls(**json.load(f))
+
+
+def _short(value):
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, float):
+        return f"{value:g}"
+    return "none" if value is None else str(value)
