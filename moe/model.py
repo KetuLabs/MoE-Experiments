@@ -44,7 +44,11 @@ class Router(nn.Module):
         self.k = k
         self.gate = nn.Linear(input_dim, num_experts)
 
-    def forward(self, x):
+    def forward(self, x, fused=False):
+        if fused:
+            from moe.kernels.experts import route
+
+            return route(x, self.gate.weight, self.gate.bias, self.k)
         logits = self.gate(x)
         top_logits, top_idx = torch.topk(logits, self.k, dim=-1)
         top_weights = torch.softmax(top_logits, dim=-1)
@@ -62,13 +66,19 @@ class Mixture(nn.Module):
         hidden_dim = hidden_dim or 2 * input_dim
         self.num_experts = num_experts
         self.output_dim = output_dim
+        self.use_triton = False
         self.router = Router(input_dim, num_experts, k)
         self.experts = nn.ModuleList(
             [Expert(input_dim, hidden_dim, output_dim) for _ in range(num_experts)]
         )
 
     def forward(self, x):
-        _, top_weights, top_idx = self.router(x)
+        fused = self.use_triton and x.is_cuda
+        _, top_weights, top_idx = self.router(x, fused=fused)
+        if fused:
+            from moe.kernels.experts import routed_experts
+
+            return routed_experts(x, top_idx, top_weights, self.experts)
 
         # Flatten batch and time: every token is handled independently.
         flat_x = x.flatten(0, 1)                    # (N, C)
