@@ -1,3 +1,4 @@
 /data/
 __pycache__/
 /checkpoints/toy_moe.pt
+/checkpoints/tinystories_moe_frozen.pt
