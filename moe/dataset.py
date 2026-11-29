@@ -2,7 +2,7 @@ import torch
 from datasets import DatasetDict, load_dataset, load_from_disk
 from transformers import AutoTokenizer, DataCollatorForLanguageModeling
 
-from config import available_cpus
+from moe.config import available_cpus
 
 
 def get_tokenizer(tokenizer_name):

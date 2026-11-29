@@ -12,10 +12,10 @@ import json
 import math
 import os
 
-from config import RunConfig
-from data import get_dataloaders, get_tokenizer, tokenize_and_save
-from models import build_model, generate, get_device
-from train import evaluate, load_checkpoint, train
+from moe.config import RunConfig
+from moe.dataset import get_dataloaders, get_tokenizer, tokenize_and_save
+from moe.models import build_model, generate, get_device
+from moe.runner import evaluate, load_checkpoint, train
 
 
 def parse_args():
