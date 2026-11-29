@@ -15,7 +15,7 @@ from moe.dataset import PadCollator, check_tokenized, EpochShuffle, loaders_for,
 from moe.losses import RouterRecorder, load_balance_loss, router_z_loss
 from moe.model import Mixture, Router, count_parameters, parameter_counts
 from moe.models import build_model, load_run
-from moe.runner import lm_loss, lm_loss_sum, score, set_seed, train
+from moe.runner import lm_loss, lm_loss_sum, lr_multiplier, score, set_seed, train
 from tests._tiny import EOS, TOKENIZER, run_config, write_tokenized
 
 TIMING = {"time_s", "tokens_per_s"}
@@ -236,6 +236,25 @@ class Training(TinyRun):
         after_two, _ = self.fit(cfg, run_dir=run_dir, resume=True)
         self.assertFalse(torch.equal(state(after_two)["transformer.wte.weight"], initial["transformer.wte.weight"]))
 
+    def test_two_stage_schedule(self):
+        cfg = self.config(epochs=3, freeze_backbone_epochs=1, lr=1e-2, unfrozen_lr=1e-3, warmup_fraction=0.25)
+        steps = 6  # per epoch: 48 stories / batch 8
+        lr = [cfg.lr * lr_multiplier(step, cfg, steps) for step in range(3 * steps)]
+        self.assertAlmostEqual(max(lr[:steps]), 1e-2)                  # frozen stage peaks at lr
+        self.assertAlmostEqual(lr[steps], 1e-3 / 3)                    # unfrozen stage warms up again...
+        self.assertAlmostEqual(max(lr[steps:]), 1e-3)                  # ...to unfrozen_lr
+        self.assertLess(lr[steps - 1], 1e-2 / 2)                       # each stage decays before the next
+        self.assertEqual(lr, [cfg.lr * lr_multiplier(step, cfg, steps) for step in range(3 * steps)])
+
+    def test_two_stage_resume_matches_uninterrupted(self):
+        cfg = self.config(epochs=3, freeze_backbone_epochs=1, unfrozen_lr=1e-3)
+        whole, history_whole = self.fit(cfg, run_dir=os.path.join(self.dir, "whole"))
+        split_dir = os.path.join(self.dir, "split")
+        self.fit(cfg, run_dir=split_dir, stop_after_epochs=1)    # stop right at the unfreeze
+        resumed, history_resumed = self.fit(cfg, run_dir=split_dir, resume=True)
+        self.assertEqual(comparable(history_whole), comparable(history_resumed))
+        assert_same_state(self, state(whole), state(resumed))
+
     def test_logs_router_health(self):
         _, history = self.fit(self.config(epochs=1))
         row = history[-1]
@@ -309,6 +328,13 @@ class Accounting(unittest.TestCase):
             RunConfig(num_experts_per_layer=None, train_full_model=False)
         with self.assertRaises(ValueError):
             RunConfig(lr_schedule="linear")
+        moe = dict(num_experts_per_layer=[4] * 8)
+        for bad in ({"unfrozen_lr": 1e-4},                                     # nothing to unfreeze
+                    {"freeze_backbone_epochs": 5, "epochs": 5},                # never unfreezes
+                    {"freeze_backbone_epochs": 1, "train_full_model": False}):  # contradictory
+            with self.assertRaises(ValueError, msg=bad):
+                RunConfig(**moe, **bad)
+        RunConfig.load("configs/pretrained/moe_4x8_k2_staged.json")
 
 
 if __name__ == "__main__":

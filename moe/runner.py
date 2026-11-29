@@ -184,6 +184,21 @@ def lr_factor(step, total_steps, warmup_fraction, schedule):
     return 0.5 * (1 + math.cos(math.pi * progress))
 
 
+def lr_multiplier(step, cfg, steps_per_epoch):
+    """Learning rate at optimizer step `step` as a multiple of cfg.lr.
+
+    One stage: lr_factor over the whole run. Two stages (freeze_backbone_epochs > 0): the frozen
+    stage runs its own warmup and schedule at cfg.lr; the unfrozen stage starts again with a warmup
+    and schedule at cfg.unfrozen_lr (or cfg.lr).
+    """
+    total = cfg.epochs * steps_per_epoch
+    frozen = cfg.freeze_backbone_epochs * steps_per_epoch
+    if step < frozen:
+        return lr_factor(step, frozen, cfg.warmup_fraction, cfg.lr_schedule)
+    scale = (cfg.unfrozen_lr if cfg.unfrozen_lr is not None else cfg.lr) / cfg.lr
+    return scale * lr_factor(step - frozen, total - frozen, cfg.warmup_fraction, cfg.lr_schedule)
+
+
 def save_checkpoint(path, model, optimizer=None, epoch=None, history=None, scheduler=None, progress=None):
     """Weights via state_dict (from_pretrained would drop the MoE layers), plus optimizer,
     scheduler and progress when resuming should be possible."""
@@ -336,9 +351,7 @@ def train(model, train_loader, valid_loader, device, config, run_dir=None, resum
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay,
                                   fused=True if is_cuda(device) else None)
     n_batches = len(train_loader)
-    total_steps = cfg.epochs * n_batches
-    scheduler = torch.optim.lr_scheduler.LambdaLR(
-        optimizer, lambda step: lr_factor(step, total_steps, cfg.warmup_fraction, cfg.lr_schedule))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: lr_multiplier(step, cfg, n_batches))
 
     start_epoch, history, progress = prepare_run(run_dir, model, optimizer, scheduler, device, resume, cfg)
     if run_dir is not None:
