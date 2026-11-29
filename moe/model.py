@@ -49,7 +49,10 @@ class Router(nn.Module):
             from moe.kernels.experts import route
 
             return route(x, self.gate.weight, self.gate.bias, self.k)
-        logits = self.gate(x)
+        # The router always runs in float32, also under bf16 autocast (as in Switch Transformers):
+        # bf16 logits would make near-ties in the top-k choice flip at random. A no-op without autocast.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            logits = self.gate(x.float())
         top_logits, top_idx = torch.topk(logits, self.k, dim=-1)
         top_weights = torch.softmax(top_logits, dim=-1)
         return logits, top_weights, top_idx
@@ -148,6 +151,32 @@ def check_mixture(mixture, x, atol=1e-6):
 
 def count_parameters(module):
     return sum(p.numel() for p in module.parameters())
+
+
+def parameter_counts(model):
+    """Parameter counts for comparing architectures fairly.
+
+    total:      every parameter (the tied output head counts once).
+    active:     parameters used per token: a layer with E experts and top-k runs k of them.
+    non_embedding / non_embedding_active: the same without token and position embeddings,
+    which are 86% of TinyStories-1M (50,257 x 64) and hide differences between architectures.
+    """
+    total = count_parameters(model)
+    inactive = 0
+    for module in model.modules():
+        if isinstance(module, Mixture):
+            inactive += count_parameters(module.experts) * (module.num_experts - module.router.k) // module.num_experts
+    embeddings = count_parameters(model.transformer.wte) + count_parameters(model.transformer.wpe)
+    return {"total": total, "active": total - inactive,
+            "non_embedding": total - embeddings, "non_embedding_active": total - inactive - embeddings}
+
+
+def set_trainable(model, experts_only):
+    """experts_only=True: train only the MoE layers (routers + experts); False: train everything."""
+    model.requires_grad_(not experts_only)
+    for module in model.modules():
+        if isinstance(module, Mixture):
+            module.requires_grad_(True)
 
 
 def save_checkpoint(model, moe, tokenizer_name, path):
