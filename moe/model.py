@@ -115,17 +115,20 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
     """Replace each GPT-Neo block's MLP with a Mixture, in place.
 
     experts_per_layer: one expert count per block, e.g. [4, 2, 4, 4, 8, 4, 4, 2].
+    k: experts per token, one number for every block or a list with one entry per block.
     """
     blocks = model.transformer.h
     assert len(experts_per_layer) == len(blocks), (
         f"experts_per_layer has {len(experts_per_layer)} entries, model has {len(blocks)} blocks"
     )
-    for block, num_experts in zip(blocks, experts_per_layer):
+    k_per_layer = [k] * len(blocks) if isinstance(k, int) else k
+    assert len(k_per_layer) == len(blocks), f"k has {len(k_per_layer)} entries, model has {len(blocks)} blocks"
+    for block, num_experts, layer_k in zip(blocks, experts_per_layer, k_per_layer):
         block.mlp = Mixture(
             input_dim=block.mlp.c_fc.in_features,
             output_dim=block.mlp.c_proj.out_features,
             num_experts=num_experts,
-            k=k,
+            k=layer_k,
             hidden_dim=hidden_dim,
         )
     return model

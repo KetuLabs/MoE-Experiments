@@ -3,7 +3,7 @@
 import json
 import os
 from dataclasses import asdict, dataclass, field, fields
-from typing import Optional
+from typing import Optional, Union
 
 
 def available_cpus():
@@ -48,13 +48,15 @@ class RunConfig:
 
     # Pretrained allows us to choose whether to start from scratch or not.
     # Number of experts per layer let's us choose if it's original model or MoE.
-    # top_k let's us choose how many experts to activate at each layer.
-    # TODO: Make top_k customizable per layer.
+    # top_k let's us choose how many experts to activate at each layer: one number for every layer, or a
+    # list with one entry per layer, e.g. [2, 1, 2, 2, 4, 2, 2, 1]. A list of equal numbers becomes that number.
+    # With top_k=1 the chosen expert's weight is always 1, so that layer's router learns only from the
+    # router losses below, never from the LM loss.
     # TODO: Expert width (replace_mlps' hidden_dim; default 2 x 64 = 128, half the dense MLP's 256), for
     #       parameter-matched comparisons such as 8 narrow experts vs. 4 wide ones.
     pretrained: bool = False
     num_experts_per_layer: Optional[list] = None
-    top_k: int = 2
+    top_k: Union[int, list] = 2
 
     # Router losses added to the LM loss, each scaled by its alpha (0 = off). Logged losses stay the
     # plain LM loss, so runs with different alphas compare directly.
@@ -107,8 +109,7 @@ class RunConfig:
             raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}, got {self.lr_schedule!r}")
         if not 0 <= self.warmup_fraction < 1:
             raise ValueError(f"warmup_fraction must be in [0, 1), got {self.warmup_fraction}")
-        if self.num_experts_per_layer is not None and not 1 <= self.top_k <= min(self.num_experts_per_layer):
-            raise ValueError(f"top_k={self.top_k} needs 1 <= top_k <= every layer's expert count")
+        self._check_top_k()
         if self.num_experts_per_layer is None and (not self.train_full_model or self.freeze_backbone_epochs):
             raise ValueError("A dense model has no MoE layers to train on their own")
         if self.freeze_backbone_epochs and not self.train_full_model:
@@ -119,18 +120,35 @@ class RunConfig:
         if self.unfrozen_lr is not None and not self.freeze_backbone_epochs:
             raise ValueError("unfrozen_lr only applies with freeze_backbone_epochs > 0")
 
+    def _check_top_k(self):
+        experts, per_layer = self.num_experts_per_layer, isinstance(self.top_k, list)
+        if experts is None:
+            if per_layer:
+                raise ValueError("A per-layer top_k needs num_experts_per_layer (a dense model has no experts)")
+            return
+        if per_layer and len(self.top_k) != len(experts):
+            raise ValueError(f"top_k has {len(self.top_k)} entries, num_experts_per_layer has {len(experts)}")
+        top_k = self.top_k if per_layer else [self.top_k] * len(experts)
+        for layer, (k, count) in enumerate(zip(top_k, experts)):
+            if not 1 <= k <= count:
+                raise ValueError(f"layer {layer}: top_k={k} needs 1 <= top_k <= its expert count ({count})")
+        if per_layer and len(set(top_k)) == 1:
+            self.top_k = top_k[0]  # the same model must get the same run name and config.json
+
     def run_name(self):
         """`name` if given, otherwise built from the settings, e.g. dense_lr0.001_s0 or
-        pt_moe_4-4-4-2-4-8-4-4_k2_lr0.001_lb0_frz1_s0. Swept settings (NAME_TAGS) appear only when
-        they differ from the default. Anything else that differs (e.g. fused_loss) is not in the
-        name: two such runs would share a folder, and resuming stops with an error (set "name").
+        pt_moe_4-4-4-2-4-8-4-4_k2_lr0.001_lb0_frz1_s0 (per-layer top_k: _k2-2-2-1-2-4-2-2).
+        Swept settings (NAME_TAGS) appear only when they differ from the default. Anything else that
+        differs (e.g. fused_loss) is not in the name: two such runs would share a folder, and resuming
+        stops with an error (set "name").
         """
         if self.name is not None:
             return self.name
         if self.num_experts_per_layer is None:
             model = "dense"
         else:
-            model = "moe_" + "-".join(str(n) for n in self.num_experts_per_layer) + f"_k{self.top_k}"
+            top_k = self.top_k if isinstance(self.top_k, list) else [self.top_k]
+            model = "moe_" + "-".join(map(str, self.num_experts_per_layer)) + "_k" + "-".join(map(str, top_k))
         if self.pretrained:
             model = "pt_" + model
         defaults = {f.name: f.default for f in fields(self)}

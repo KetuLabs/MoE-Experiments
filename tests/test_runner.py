@@ -6,15 +6,20 @@ import json
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
+import numpy as np
 import torch
 
+from moe.analyze import expert_weights
 from moe.collect import summarize, table
 from moe.config import RunConfig
 from moe.dataset import PadCollator, check_tokenized, EpochShuffle, loaders_for, tokenized_meta
 from moe.losses import RouterRecorder, load_balance_loss, router_z_loss
-from moe.model import Mixture, Router, count_parameters, parameter_counts
+from moe.model import Mixture, Router, count_parameters, parameter_counts, replace_mlps
 from moe.models import build_model, load_run
+from moe.routing import record_routing
 from moe.runner import lm_loss, lm_loss_sum, lr_multiplier, score, set_seed, train
 from tests._tiny import EOS, TOKENIZER, run_config, write_tokenized
 
@@ -279,8 +284,6 @@ class Training(TinyRun):
             torch.testing.assert_close(loaded(**batch).logits, model(**batch).logits)
 
     def load(self, run_dir):
-        from unittest import mock
-
         with mock.patch("moe.dataset.get_tokenizer", return_value=TOKENIZER):
             model, _, cfg = load_run(run_dir, checkpoint="last")
         return model, cfg
@@ -335,6 +338,66 @@ class Accounting(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 RunConfig(**moe, **bad)
         RunConfig.load("configs/pretrained/moe_4x8_k2_staged.json")
+
+
+class PerLayerTopK(TinyRun):
+    EXPERTS, TOP_K = [4, 4], [3, 1]
+
+    def config(self, **overrides):
+        return super().config(**{"num_experts_per_layer": self.EXPERTS, "top_k": self.TOP_K, **overrides})
+
+    def test_validation_and_names(self):
+        base = dict(tokenized_path=".", num_experts_per_layer=[4, 2, 8])
+        self.assertEqual(RunConfig(**base, top_k=[2, 1, 4]).run_name(), "moe_4-2-8_k2-1-4_lr0.001_s0")
+        # Equal entries are the same model as the plain number: same config, same run folder.
+        self.assertEqual(RunConfig(**base, top_k=[2, 2, 2]), RunConfig(**base, top_k=2))
+        for bad in ([2, 1], [2, 1, 4, 1], [2, 3, 4], [2, 0, 4], [], 3, 0):
+            with self.assertRaises(ValueError, msg=bad):
+                RunConfig(**base, top_k=bad)
+        with self.assertRaises(ValueError):
+            RunConfig(tokenized_path=".", top_k=[2, 1, 4])  # dense
+
+    def test_each_layer_uses_its_own_k(self):
+        model = build_model(self.config()).eval()
+        recorder = RouterRecorder(model)
+        batch = self.batch()
+        with torch.no_grad():
+            model(**batch)
+        self.assertEqual([choices.shape[-1] for _, choices in recorder.outputs], self.TOP_K)
+        first, second = [module for module in model.modules() if isinstance(module, Mixture)]
+        counts = parameter_counts(model)
+        self.assertEqual(counts["total"] - counts["active"],  # 1 of 4 idle, then 3 of 4 idle
+                         count_parameters(first.experts) // 4 + count_parameters(second.experts) * 3 // 4)
+
+    def test_wrong_number_of_layers(self):
+        with self.assertRaises(AssertionError):
+            replace_mlps(build_model(self.config(num_experts_per_layer=None, top_k=2)), self.EXPERTS, k=[2])
+
+    def test_train_save_and_load(self):
+        cfg = self.config(epochs=1)
+        model, history = self.fit(cfg, run_dir=cfg.run_dir())
+        self.assertGreaterEqual(history[-1]["balance_loss"], 1.0 - 1e-6)
+        with mock.patch("moe.dataset.get_tokenizer", return_value=TOKENIZER):
+            loaded, _, loaded_cfg = load_run(cfg.run_dir(), checkpoint="last")
+        self.assertEqual(loaded_cfg, cfg)
+        batch = self.batch()
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(**batch).logits, model.eval()(**batch).logits)
+
+    def test_routing_analysis(self):
+        model = build_model(self.config())
+        batch = self.batch()
+        encoded = SimpleNamespace(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"])
+        with mock.patch("moe.routing.encode", return_value=encoded):
+            routing = record_routing(model, TOKENIZER, ["doc"] * len(batch["input_ids"]))
+        self.assertEqual(routing["experts"].shape[1:], (2, 3))
+        self.assertTrue((routing["experts"][:, 0] >= 0).all())
+        self.assertTrue((routing["experts"][:, 1, 1:] == -1).all())  # unused slots of the k=1 layer
+        for layer, k in enumerate(self.TOP_K):
+            weights = expert_weights(routing, layer)
+            self.assertEqual(weights.shape[1], 4)
+            self.assertTrue(((weights > 0).sum(1) == k).all())
+            np.testing.assert_allclose(weights.sum(1), 1, atol=1e-5)
 
 
 if __name__ == "__main__":
