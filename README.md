@@ -126,6 +126,7 @@ python -m moe.score --split both checkpoints/tinystories_moe.pt hf:roneneldan/Ti
 └── tests/
     ├── test_runner.py          # Offline CPU tests (reproducibility, resume, padding, losses)
     ├── test_runner_cuda.py     # GPU parity checks for fused_loss, triton_experts & compile
+    ├── test_packed_balance.py  # Load-balancing loss ignores padding in packed_train (CPU + GPU)
     └── test_kernels.py         # Unit tests for individual Triton kernels
 ```
 
@@ -134,6 +135,6 @@ python -m moe.score --split both checkpoints/tinystories_moe.pt hf:roneneldan/Ti
 ## Running Tests
 
 ```bash
-python -m unittest tests.test_runner                         # Fast, offline CPU checks
-python -m unittest tests.test_runner_cuda tests.test_kernels # GPU parity checks (run on a CUDA node)
+python -m unittest tests.test_runner tests.test_packed_balance # Fast, offline CPU checks
+python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_balance # GPU parity checks (run on a CUDA node)
 ```

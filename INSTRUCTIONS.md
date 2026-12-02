@@ -182,7 +182,7 @@ cluster, in an interactive GPU session, that they match the default path:
 ```bash
 salloc --gpus=nvidia_h100_80gb_hbm3_2g.20gb:1 --cpus-per-task=4 --mem=16G --time=0-00:30
 source cluster_env.sh
-python -m unittest tests.test_runner_cuda tests.test_kernels
+python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_balance
 ```
 
 ## Results and resuming
