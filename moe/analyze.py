@@ -42,9 +42,10 @@ WORD_TYPES = {
 
 def expert_weights(routing, layer):
     """(N, E): every token's mixing weight for every expert of `layer` (0 where not picked)."""
-    weights = np.zeros((len(routing["token"]), routing["num_experts"][layer]))
+    # One extra last column: unused slots (expert -1, in layers with a smaller k) land there and are dropped.
+    weights = np.zeros((len(routing["token"]), routing["num_experts"][layer] + 1))
     np.put_along_axis(weights, routing["experts"][:, layer].astype(np.int64), routing["weights"][:, layer], axis=1)
-    return weights
+    return weights[:, :-1]
 
 
 def show_token(tokenizer, token):
@@ -305,12 +306,12 @@ def show_experts(routing, tokenizer, types, layer):
 
 def show_text(routing, tokenizer, types, layer, doc):
     """One document with every token highlighted in the color of its top expert in `layer`.
-    Hover over a token to see both picked experts and their weights."""
+    Hover over a token to see its picked experts and their weights."""
     labels = expert_labels(routing, types, layer)
     spans = []
     for row in np.flatnonzero(routing["doc"] == doc):
         chosen, weights = routing["experts"][row, layer], routing["weights"][row, layer]
-        tip = ", ".join(f"expert {e}: {w:.0%}" for e, w in zip(chosen, weights))
+        tip = ", ".join(f"expert {e}: {w:.0%}" for e, w in zip(chosen, weights) if e >= 0)
         text = html.escape(tokenizer.decode(routing["token"][row]))
         spans.append(f'<span title="{tip}" style="background:{TINTS[chosen[0] % 8]};color:#0b0b0b">{text}</span>')
     legend = " ".join(f'<span style="background:{TINTS[e % 8]};color:#0b0b0b;padding:1px 6px">'

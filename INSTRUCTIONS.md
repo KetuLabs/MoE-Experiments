@@ -101,6 +101,10 @@ configs/*.json   →  run.py  →  runs/<run_name>/   (config.json, metrics.csv,
 
 - A **config** is a small JSON file with only the settings you want to change. Everything else uses the
   defaults in `moe/config.py`. To make a new experiment, copy a config and edit it.
+- `top_k` (experts used per token) is one number for every layer, or a list with one entry per layer, like
+  `num_experts_per_layer`: `"num_experts_per_layer": [4, 2, 4, 4, 8, 4, 4, 2], "top_k": [2, 1, 2, 2, 4, 2, 2, 1]`.
+  Each entry must be between 1 and that layer's expert count. A layer with `top_k` 1 needs
+  `load_balance_alpha` > 0 (the default): its router gets no gradient from the LM loss.
 - The **run folder name** is built from the settings (e.g. `moe_4-4-4-4-4-4-4-4_k2_lr0.001_lb0_s0`:
   swept settings such as `load_balance_alpha` appear only when they differ from the default), or set
   `"name": "..."` in the config to choose your own. Two configs that would share a folder stop with an

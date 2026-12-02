@@ -1,6 +1,6 @@
 """Record which experts every token is routed to, and knock experts out.
 
-Shapes: N = real (non-padding) tokens, L = layers, k = experts per token.
+Shapes: N = real (non-padding) tokens, L = layers, k = experts per token (the largest over the layers).
 """
 
 from contextlib import contextmanager
@@ -35,17 +35,21 @@ def record_routing(model, tokenizer, docs, batch_size=16):
     Returns arrays with one row per token, in document order:
         token, position, doc  (N,)
         next_loss             (N,) loss of predicting the following token (NaN at a document's end)
-        experts, weights      (N, L, k) chosen experts, best first, and their mixing weights
+        experts, weights      (N, L, k) chosen experts, best first, and their mixing weights;
+                              a layer with a smaller k fills its unused slots with expert -1, weight 0
         num_experts           (L,)
     """
     device = next(model.parameters()).device
     blocks = model.transformer.h
     encoded = encode(docs, tokenizer)
     captured = {}
+    max_k = max(block.mlp.router.k for block in blocks)
 
     def capture(layer):
-        def hook(_router, _inputs, output):
-            captured[layer] = output[1:]  # (weights, experts)
+        def hook(router, _inputs, output):
+            _, weights, experts = output
+            unused = (0, max_k - router.k)
+            captured[layer] = F.pad(weights, unused), F.pad(experts, unused, value=-1)
         return hook
 
     handles = [block.mlp.router.register_forward_hook(capture(i)) for i, block in enumerate(blocks)]
