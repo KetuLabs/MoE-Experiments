@@ -17,6 +17,7 @@ import torch
 
 from moe.compat import batched
 from moe.kernels.frozen_loss import frozen_cross_entropy
+from moe.losses import load_balance_loss
 
 
 def _token_cache(source, stories, limit, tokenizer, part=""):
@@ -147,12 +148,16 @@ def _lr_scale(step, steps):
     return min(step / warmup, 0.5 * (1 + cos(pi * decay)))
 
 
-def _track_balance(blocks):
+def _track_balance(blocks, labels=None):
     """Hook every router to record a Switch-Transformer load-balancing loss per layer.
 
     Each layer's value is E * sum_e(share of tokens routed to e * mean router probability
     of e). It is 1 when tokens are spread evenly and grows as routing collapses. Returns
     (balance, hooks): balance[layer] is refreshed on every training forward pass.
+
+    labels: the (B, T) tensor the caller refills before each step, -100 on padding; only the
+    other positions count. The mask is built inside the hook so a replayed CUDA Graph
+    recomputes it for every batch. None = no padding (packed blocks), every position counts.
     """
     balance = [None] * len(blocks)
 
@@ -160,6 +165,9 @@ def _track_balance(blocks):
         def hook(router, _args, output):
             if router.training:
                 logits, _, choices = output
+                if labels is not None:
+                    balance[layer] = load_balance_loss(logits, choices, labels != -100)
+                    return
                 experts = logits.shape[-1]
                 ids = torch.arange(experts, device=logits.device)
                 shares = (choices.reshape(-1, 1) == ids).float().mean(0)
@@ -365,7 +373,7 @@ def fit_stories(model, slabs, *, batch_size, context_length, learning_rate, eval
 
     With steps given, the learning rate warms up, stays flat, then decays to 0 by cosine
     over the last 25% of steps; without it the rate stays constant. balance_weight > 0
-    adds the same load-balancing loss as fit_packed.
+    adds the same load-balancing loss as fit_packed, over real (non-padding) tokens only.
 
     Same objective and optimizer settings as train.fit(backend="triton"). Right padding
     under a causal mask means no real token attends to padding, so attention ignores
@@ -387,7 +395,7 @@ def fit_stories(model, slabs, *, batch_size, context_length, learning_rate, eval
     stream.wait_stream(main_stream)
     history = []
     set_mask_free(True)
-    balance, hooks = _track_balance(model.transformer.h) if balance_weight else ([], [])
+    hooks = []
     try:
         with torch.cuda.stream(stream):
             trainable = [p for p in model.parameters() if p.requires_grad]
@@ -395,6 +403,9 @@ def fit_stories(model, slabs, *, batch_size, context_length, learning_rate, eval
             optimizer = torch.optim.AdamW(trainable, lr=lr, fused=True, capturable=True)
             static_ids = torch.zeros((batch_size, context_length), device=device, dtype=torch.long)
             static_labels = torch.full_like(static_ids, -100)
+            balance = []
+            if balance_weight:
+                balance, hooks = _track_balance(model.transformer.h, static_labels)
 
             def update():
                 optimizer.zero_grad(set_to_none=True)
