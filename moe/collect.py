@@ -13,7 +13,7 @@ from pathlib import Path
 
 RESULT_COLUMNS = ("best_valid_loss", "test_loss", "load_entropy", "min_expert_share", "tokens_seen", "train_time_s")
 PARAMETER_COLUMNS = ("total", "active", "non_embedding", "non_embedding_active")
-IGNORED = {"name", "runs_root", "tokenized_path", "num_proc", "log_every"}
+IGNORED = {"name", "runs_root", "tokenized_path", "num_proc", "log_every", "eval_every"}
 
 
 def load_runs(root):

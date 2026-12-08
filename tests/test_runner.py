@@ -2,6 +2,7 @@
 changes nothing, scoring doesn't depend on batching. CPU only, offline: python -m unittest tests.test_runner
 """
 
+import csv
 import json
 import os
 import tempfile
@@ -271,6 +272,31 @@ class Training(TinyRun):
     def test_dense_run(self):
         _, history = self.fit(self.config(num_experts_per_layer=None, epochs=1))
         self.assertIsNone(history[-1]["balance_loss"])
+
+    def test_step_logging_preserves_training_and_resume(self):
+        cfg_off = self.config(eval_every=None)
+        model_off, history_off = self.fit(cfg_off, run_dir=os.path.join(self.dir, "off"))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "off", "steps.csv")))
+
+        whole_dir = os.path.join(self.dir, "whole")
+        cfg_on = self.config(eval_every=4)
+        model_on, history_on = self.fit(cfg_on, run_dir=whole_dir)
+        self.assertEqual(comparable(history_off), comparable(history_on))
+        assert_same_state(self, state(model_off), state(model_on))
+
+        with open(os.path.join(whole_dir, "steps.csv")) as f:
+            whole_steps = list(csv.DictReader(f))
+        self.assertEqual([int(row["step"]) for row in whole_steps], [0, 4, 8, 12])
+        self.assertEqual(whole_steps[0]["train_loss"], "")
+        self.assertTrue(all(row["train_loss"] and row["valid_loss"] for row in whole_steps[1:]))
+        self.assertAlmostEqual(float(whole_steps[-1]["valid_loss"]), history_on[-1]["valid_loss"], places=6)
+
+        split_dir = os.path.join(self.dir, "split")
+        self.fit(cfg_on, run_dir=split_dir, stop_after_epochs=1)
+        resumed, _ = self.fit(cfg_on, run_dir=split_dir, resume=True)
+        assert_same_state(self, state(model_on), state(resumed))
+        with open(os.path.join(split_dir, "steps.csv")) as f:
+            self.assertEqual(list(csv.DictReader(f)), whole_steps)
 
     def test_load_run_round_trip(self):
         cfg = self.config(epochs=1)
