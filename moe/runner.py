@@ -141,6 +141,10 @@ def score(model, loader, device, recorder=None):
     """
     model.to(device)
     model.eval()
+    # Iterating a DataLoader draws a worker seed from PyTorch's RNG; save/restore it so
+    # evaluating at step 0 or mid-epoch never shifts training dropout.
+    rng_cpu = torch.get_rng_state()
+    rng_cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
     own_recorder = recorder is None
     if own_recorder:
         recorder = RouterRecorder(model)
@@ -160,6 +164,9 @@ def score(model, loader, device, recorder=None):
                 counts = batch_counts if counts is None else [a + b for a, b in zip(counts, batch_counts)]
                 recorder.clear()
     finally:
+        torch.set_rng_state(rng_cpu)
+        if rng_cuda is not None:
+            torch.cuda.set_rng_state_all(rng_cuda)
         for module, enabled in zip(mixtures, triton):
             module.use_triton = enabled
         if own_recorder:
@@ -199,7 +206,8 @@ def lr_multiplier(step, cfg, steps_per_epoch):
     return scale * lr_factor(step - frozen, total - frozen, cfg.warmup_fraction, cfg.lr_schedule)
 
 
-def save_checkpoint(path, model, optimizer=None, epoch=None, history=None, scheduler=None, progress=None):
+def save_checkpoint(path, model, optimizer=None, epoch=None, history=None, scheduler=None, progress=None,
+                    step_history=None):
     """Weights via state_dict (from_pretrained would drop the MoE layers), plus optimizer,
     scheduler and progress when resuming should be possible."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -210,6 +218,7 @@ def save_checkpoint(path, model, optimizer=None, epoch=None, history=None, sched
             "scheduler": scheduler.state_dict() if scheduler is not None else None,
             "epoch": epoch,
             "history": history,
+            "step_history": step_history,
             "progress": progress,
             # Dropout draws from these; restoring them makes a resumed run match an uninterrupted one.
             "rng": {"torch": torch.get_rng_state(),
@@ -231,10 +240,23 @@ def load_checkpoint(path, model, optimizer=None, device="cpu", scheduler=None):
 
 
 def write_metrics(history, path):
+    if not history:
+        return
     with open(path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
         writer.writeheader()
         writer.writerows(history)
+
+
+def record_step(step_history, run_dir, epoch, step, tokens_seen, train_loss, valid, lr):
+    """Append one step-level evaluation row and flush steps.csv if a run_dir is active."""
+    step_history.append({
+        "epoch": epoch, "step": step, "tokens_seen": tokens_seen,
+        "train_loss": train_loss, "valid_loss": valid["loss"],
+        "load_entropy": valid["load_entropy"], "min_expert_share": valid["min_expert_share"], "lr": lr,
+    })
+    if run_dir is not None:
+        write_metrics(step_history, os.path.join(run_dir, "steps.csv"))
 
 
 def check_same_run(run_dir, config):
@@ -303,9 +325,9 @@ def record_provenance(run_dir, entry):
 def prepare_run(run_dir, model, optimizer, scheduler, device, resume=False, config=None):
     """Set up the run folder and, if resuming, restore model, optimizer and schedule from checkpoints/last.pt.
 
-    Returns (start_epoch, history, progress): (0, [], zeros) for a fresh run or when there is no run_dir.
+    Returns (start_epoch, history, progress, step_history): (0, [], zeros, []) for a fresh run.
     """
-    fresh = 0, [], {"steps": 0, "tokens_seen": 0}
+    fresh = 0, [], {"steps": 0, "tokens_seen": 0, "eval_loss_sum": 0.0, "eval_tokens": 0}, []
     if run_dir is None:
         return fresh
 
@@ -325,8 +347,11 @@ def prepare_run(run_dir, model, optimizer, scheduler, device, resume=False, conf
             torch.set_rng_state(rng["torch"].cpu())
         if rng.get("cuda") and torch.cuda.is_available():
             torch.cuda.set_rng_state_all([state.cpu() for state in rng["cuda"]])
+        step_history = list(checkpoint.get("step_history") or [])
+        if step_history:
+            write_metrics(step_history, os.path.join(run_dir, "steps.csv"))
         print(f"Resumed from {last_path} after epoch {checkpoint['epoch']}")
-        return checkpoint["epoch"], checkpoint["history"], checkpoint.get("progress") or fresh[2]
+        return checkpoint["epoch"], checkpoint["history"], checkpoint.get("progress") or fresh[2], step_history
 
     return fresh
 
@@ -353,12 +378,22 @@ def train(model, train_loader, valid_loader, device, config, run_dir=None, resum
     n_batches = len(train_loader)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: lr_multiplier(step, cfg, n_batches))
 
-    start_epoch, history, progress = prepare_run(run_dir, model, optimizer, scheduler, device, resume, cfg)
+    start_epoch, history, progress, step_history = prepare_run(
+        run_dir, model, optimizer, scheduler, device, resume, cfg
+    )
     if run_dir is not None:
         record_provenance(run_dir, provenance(device, start_epoch=start_epoch, fused_loss=fused,
                                               triton_experts=triton_experts))
     best_valid = min((row["valid_loss"] for row in history), default=math.inf)
     router_alphas = cfg.load_balance_alpha or cfg.router_z_alpha
+    eval_loss_sum = torch.tensor(progress.get("eval_loss_sum", 0.0), device=device, dtype=torch.float32)
+    eval_tokens = torch.tensor(progress.get("eval_tokens", 0), device=device, dtype=torch.long)
+
+    if cfg.eval_every and start_epoch == 0:
+        valid0 = score(model, valid_loader, device, recorder)
+        record_step(step_history, run_dir, epoch=0, step=0, tokens_seen=0, train_loss=None, valid=valid0,
+                    lr=scheduler.get_last_lr()[0])
+        print(f"step 0  valid {valid0['loss']:.4f}", flush=True)
 
     for epoch in range(start_epoch, cfg.epochs):
         if stop_after_epochs is not None and epoch - start_epoch >= stop_after_epochs:
@@ -399,6 +434,8 @@ def train(model, train_loader, valid_loader, device, config, run_dir=None, resum
             tokens += scored
             window_sums += step_sums
             window_tokens += scored
+            eval_loss_sum += step_sums[0]
+            eval_tokens += scored
             del loss, objective, balance, z
 
             if i == 1:
@@ -415,12 +452,35 @@ def train(model, train_loader, valid_loader, device, config, run_dir=None, resum
                       f"epoch eta {epoch_min:.1f} min", flush=True)
                 window_sums.zero_()
                 window_tokens.zero_()
+            global_step = progress["steps"] + i
+            if cfg.eval_every and global_step % cfg.eval_every == 0 and i < n_batches:
+                step_train_loss = (eval_loss_sum / eval_tokens.clamp_min(1)).item()
+                eval_loss_sum.zero_()
+                eval_tokens.zero_()
+                step_valid = score(model, valid_loader, device, recorder)
+                model.train()
+                record_step(step_history, run_dir, epoch=epoch + 1, step=global_step,
+                            tokens_seen=progress["tokens_seen"] + tokens.item(), train_loss=step_train_loss,
+                            valid=step_valid, lr=scheduler.get_last_lr()[0])
+                print(f"epoch {epoch + 1}/{cfg.epochs}  step {global_step}  train {step_train_loss:.4f}  "
+                      f"valid {step_valid['loss']:.4f}", flush=True)
 
         elapsed = time.perf_counter() - epoch_start
         epoch_tokens = tokens.item()
         train_loss, balance_loss, z_loss = (sums / max(epoch_tokens, 1)).tolist()
-        progress = {"steps": progress["steps"] + n_batches, "tokens_seen": progress["tokens_seen"] + epoch_tokens}
         valid = score(model, valid_loader, device, recorder)
+        total_steps = progress["steps"] + n_batches
+        total_tokens = progress["tokens_seen"] + epoch_tokens
+        if cfg.eval_every and total_steps % cfg.eval_every == 0:
+            step_train_loss = (eval_loss_sum / eval_tokens.clamp_min(1)).item()
+            eval_loss_sum.zero_()
+            eval_tokens.zero_()
+            record_step(step_history, run_dir, epoch=epoch + 1, step=total_steps, tokens_seen=total_tokens,
+                        train_loss=step_train_loss, valid=valid, lr=scheduler.get_last_lr()[0])
+        progress = {
+            "steps": total_steps, "tokens_seen": total_tokens,
+            "eval_loss_sum": eval_loss_sum.item(), "eval_tokens": eval_tokens.item(),
+        }
         history.append({
             "epoch": epoch + 1, "train_loss": train_loss, "valid_loss": valid["loss"],
             "balance_loss": balance_loss if len(recorder) else None, "z_loss": z_loss if len(recorder) else None,
@@ -435,7 +495,7 @@ def train(model, train_loader, valid_loader, device, config, run_dir=None, resum
         if run_dir is not None:
             write_metrics(history, os.path.join(run_dir, "metrics.csv"))
             save_checkpoint(os.path.join(run_dir, "checkpoints", "last.pt"), model, optimizer, epoch + 1, history,
-                            scheduler, progress)
+                            scheduler, progress, step_history)
             if valid["loss"] < best_valid:
                 best_valid = valid["loss"]
                 save_checkpoint(os.path.join(run_dir, "checkpoints", "best.pt"), model, epoch=epoch + 1)

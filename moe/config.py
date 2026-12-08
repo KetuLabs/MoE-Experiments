@@ -17,7 +17,7 @@ def available_cpus():
 
 # Settings that don't change what is trained or how it is scored. Every other field must match
 # before a run folder may be resumed (see runner.check_same_run).
-RUNTIME_FIELDS = ("name", "runs_root", "tokenized_path", "num_proc", "log_every")
+RUNTIME_FIELDS = ("name", "runs_root", "tokenized_path", "num_proc", "log_every", "eval_every")
 LR_SCHEDULES = ("cosine", "constant")
 # Settings people sweep, and their short tag in automatic run names (added only when not the default).
 NAME_TAGS = (("batch_size", "bs"), ("epochs", "ep"), ("train_size", "n"), ("lr_schedule", ""),
@@ -97,6 +97,8 @@ class RunConfig:
 
     # Print a progress line every log_every batches (0 = only one line per epoch).
     log_every: int = 10
+    # Log train and validation loss to steps.csv at step 0 and every eval_every steps (0/None = off).
+    eval_every: Optional[int] = 500
 
     # Run naming. name=None builds one from the settings (see run_name()).
     name: Optional[str] = None
@@ -109,6 +111,8 @@ class RunConfig:
             raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}, got {self.lr_schedule!r}")
         if not 0 <= self.warmup_fraction < 1:
             raise ValueError(f"warmup_fraction must be in [0, 1), got {self.warmup_fraction}")
+        if self.eval_every is not None and self.eval_every < 0:
+            raise ValueError(f"eval_every must be >= 0 or None, got {self.eval_every}")
         self._check_top_k()
         if self.num_experts_per_layer is None and (not self.train_full_model or self.freeze_backbone_epochs):
             raise ValueError("A dense model has no MoE layers to train on their own")
