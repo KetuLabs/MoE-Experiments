@@ -249,11 +249,16 @@ def write_metrics(history, path):
 
 
 def record_step(step_history, run_dir, epoch, step, tokens_seen, train_loss, valid, lr):
-    """Append one step-level evaluation row and flush steps.csv if a run_dir is active."""
+    """Append one step-level evaluation row and flush steps.csv if a run_dir is active.
+
+    expert_shares is a JSON list per MoE layer of each expert's share of the validation tokens
+    ("[]" for a dense model); read it back with json.loads.
+    """
     step_history.append({
         "epoch": epoch, "step": step, "tokens_seen": tokens_seen,
         "train_loss": train_loss, "valid_loss": valid["loss"],
         "load_entropy": valid["load_entropy"], "min_expert_share": valid["min_expert_share"], "lr": lr,
+        "expert_shares": json.dumps(valid["shares"]),
     })
     if run_dir is not None:
         write_metrics(step_history, os.path.join(run_dir, "steps.csv"))

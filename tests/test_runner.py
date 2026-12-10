@@ -290,6 +290,13 @@ class Training(TinyRun):
         self.assertEqual(whole_steps[0]["train_loss"], "")
         self.assertTrue(all(row["train_loss"] and row["valid_loss"] for row in whole_steps[1:]))
         self.assertAlmostEqual(float(whole_steps[-1]["valid_loss"]), history_on[-1]["valid_loss"], places=6)
+        for row in whole_steps:
+            shares = json.loads(row["expert_shares"])
+            self.assertEqual([len(layer) for layer in shares], cfg_on.num_experts_per_layer)
+            for layer in shares:
+                self.assertAlmostEqual(sum(layer), 1.0, places=5)
+            expected_min = min(min(layer) * len(layer) for layer in shares)
+            self.assertAlmostEqual(float(row["min_expert_share"]), expected_min, places=6)
 
         split_dir = os.path.join(self.dir, "split")
         self.fit(cfg_on, run_dir=split_dir, stop_after_epochs=1)
