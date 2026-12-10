@@ -65,9 +65,9 @@ A lot of small details can silently invalidate an architecture comparison, so `r
 On CUDA, `run.py` enables `torch.compile` on the transformer body, `bf16` autocast (keeping the router, LayerNorms, and loss in `float32`), TF32, and fused AdamW automatically. If you want extra throughput for large sweeps on NVIDIA GPUs, configs can also opt into two Triton paths:
 
 - `"fused_loss": true` computes the 50,257-way vocabulary cross-entropy without materializing the full logits matrix.
-- `"triton_experts": true` replaces the per-expert Python loop with fused Triton router and expert kernels.
+- `"triton_experts": true` replaces the per-expert Python loop with fused Triton router and expert kernels. **Currently disabled:** the expert kernel still implements the old Linear → GELU → LayerNorm → Linear expert, while `moe.model.Expert` is now Linear → GELU (tanh) → Linear, the same structure as GPT-Neo's dense MLP. Until the kernel is updated, a run with this option stops with an error; leave it off. The same applies to the notebook trainers' `"triton"` backend.
 
-Both match the default PyTorch path up to `bf16` rounding; run the GPU test suite once on your cluster node before turning them on.
+`fused_loss` matches the default PyTorch path up to `bf16` rounding; run the GPU test suite once on your cluster node before turning it on.
 
 ---
 

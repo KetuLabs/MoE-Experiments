@@ -1,5 +1,9 @@
 """Fused sparse-expert forward and backward for GPT-Neo MoE layers.
 
+OUT OF DATE: these kernels implement the old expert (Linear -> GELU -> LayerNorm -> Linear).
+moe.model.Expert is now Linear -> GELU (tanh) -> Linear, so routed_experts refuses to run
+until the kernels are updated. The router kernel (route) is unaffected.
+
 Routes (token, slot) are sorted by expert. One kernel per tile of routes gathers the
 token rows and runs up projection -> GELU -> LayerNorm -> down projection without
 leaving registers. The backward recomputes the hidden activations instead of storing
@@ -330,6 +334,13 @@ class _Experts(torch.autograd.Function):
 
 def routed_experts(x, choices, weights, experts):
     """Run each token through its k chosen experts and return the weighted sum."""
+    if len(experts[0].network) != 4 or not isinstance(experts[0].network[2], torch.nn.LayerNorm):
+        # The kernels compute exact GELU -> LayerNorm; moe.model.Expert is now Linear -> tanh GELU -> Linear.
+        raise NotImplementedError(
+            "The Triton expert kernel still implements the old Linear -> GELU -> LayerNorm -> Linear "
+            "expert and does not match moe.model.Expert. Use the PyTorch experts instead "
+            '("triton_experts": false in run.py configs, or the non-Triton backend in the notebook trainers).'
+        )
     flat = x.reshape(-1, x.shape[-1]).contiguous()
     k = choices.shape[-1]
     order, offsets = _pack(choices.contiguous(), len(experts))
