@@ -10,18 +10,19 @@ import torch.nn as nn
 
 
 class Expert(nn.Module):
-    """One feed-forward expert: Linear -> GELU -> LayerNorm -> Linear.
+    """One feed-forward expert: Linear -> GELU (tanh approximation) -> Linear.
 
+    The same structure as GPT-Neo's dense MLP (c_fc -> gelu_new -> c_proj), so MoE and dense
+    models differ only in routing and width, not in the feed-forward architecture.
     Every op acts on each token independently, so an expert can run on any
-    subset of tokens (needed for sparse dispatch; BatchNorm would break this).
+    subset of tokens (needed for sparse dispatch).
     """
 
     def __init__(self, input_dim, hidden_dim, output_dim):
         super().__init__()
         self.network = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
-            nn.GELU(),
-            nn.LayerNorm(hidden_dim),
+            nn.GELU(approximate="tanh"),  # = transformers' gelu_new, GPT-Neo's MLP activation
             nn.Linear(hidden_dim, output_dim),
         )
 
