@@ -6,6 +6,7 @@ __pycache__/
 archive/
 logs/
 runs/*/checkpoints/
+runs_v1_expert_layernorm/*/checkpoints/
 tinystories_tok_*/
 /checkpoints/toy_moe.pt
 /checkpoints/tinystories_moe_frozen.pt
