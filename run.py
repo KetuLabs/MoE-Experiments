@@ -4,7 +4,8 @@
     python run.py --config configs/smoke.json --tokenize   # only build the tokenized dataset, then exit
 
 The config JSON only needs the fields that differ from RunConfig's defaults (moe/config.py).
-Outputs go to cfg.run_dir(): config.json, provenance.json, metrics.csv, checkpoints/, results.json.
+Outputs go to cfg.run_dir(): config.json, provenance.json, metrics.csv, checkpoints/, results.json,
+probes.json.
 """
 
 import argparse
@@ -16,6 +17,7 @@ from moe.config import RunConfig
 from moe.dataset import get_tokenizer, loaders_for, tokenize_and_save
 from moe.model import parameter_counts
 from moe.models import build_model, generate, get_device
+from moe.probes import probe_model, save as save_probes
 from moe.runner import git_state, load_checkpoint, score, set_seed, train
 
 
@@ -81,6 +83,12 @@ def main():
     with open(os.path.join(run_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=2)
     print(json.dumps({key: value for key, value in results.items() if key != "expert_shares"}, indent=2), flush=True)
+
+    # Knowledge and reasoning probes plus test loss by position in the story (moe/probes.py), on the same
+    # best checkpoint. Rerun on its own with: python -m moe.probes <run_dir>
+    probes = {"run": os.path.basename(run_dir), **probe_model(model, tokenizer, device, test_loader)}
+    save_probes(probes, run_dir)
+    print("Probes:", json.dumps(probes["groups"]), flush=True)
 
     print("Sample:", generate(model, tokenizer, "Once upon a time", max_length=60), flush=True)
 
