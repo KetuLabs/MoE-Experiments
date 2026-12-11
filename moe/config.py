@@ -61,10 +61,14 @@ class RunConfig:
     #   hidden_size:  model width (d_model). From scratch only: a pretrained checkpoint has its own.
     #   mlp_width:    a dense model's feed-forward width (GPT-Neo's intermediate_size; None = 4 x hidden_size,
     #                 256 for TinyStories-1M). From scratch only, and only for dense models.
-    #   expert_width: each expert's hidden width (None = 2 x hidden_size, so 2 experts per token do the
-    #                 same work as the dense feed-forward). MoE only.
-    # With the defaults, a dense model of mlp_width 4h uses the same compute per token as an MoE with
-    # top_k=2, and one of mlp_width (experts x 2h) has the same total size as that MoE.
+    #   expert_width: each expert's hidden width. None = partition the layer's dense feed-forward: its width
+    #                 (4 x hidden_size, 256 for TinyStories-1M) is split evenly over that layer's E experts,
+    #                 so each expert is 4h / E wide and E must divide 4h (see model.replace_mlps). A number
+    #                 gives every expert that width instead. MoE only.
+    # With the default partition, a layer's experts have the same weights in total as the dense
+    # feed-forward (each expert adds only its own output bias), and a token routed to top_k of E experts
+    # uses top_k / E of the dense model's feed-forward compute: a dense model of mlp_width 4h * top_k / E
+    # uses the same compute per token as that MoE.
     hidden_size: Optional[int] = None
     mlp_width: Optional[int] = None
     expert_width: Optional[int] = None

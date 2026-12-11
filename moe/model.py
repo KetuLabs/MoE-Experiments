@@ -117,6 +117,11 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
 
     experts_per_layer: one expert count per block, e.g. [4, 2, 4, 4, 8, 4, 4, 2].
     k: experts per token, one number for every block or a list with one entry per block.
+    hidden_dim: each expert's hidden width. None (the default) partitions the block's dense MLP:
+        its hidden width (256 in TinyStories-1M) is split evenly over the block's experts, so a block
+        with E experts gets experts of width dense_width / E and the experts together have the dense
+        MLP's size. That width must divide evenly by E. An explicit hidden_dim gives every expert
+        that width instead.
     """
     blocks = model.transformer.h
     assert len(experts_per_layer) == len(blocks), (
@@ -124,14 +129,29 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
     )
     k_per_layer = [k] * len(blocks) if isinstance(k, int) else k
     assert len(k_per_layer) == len(blocks), f"k has {len(k_per_layer)} entries, model has {len(blocks)} blocks"
-    for block, num_experts, layer_k in zip(blocks, experts_per_layer, k_per_layer):
+    for layer, (block, num_experts, layer_k) in enumerate(zip(blocks, experts_per_layer, k_per_layer)):
+        dense_width = block.mlp.c_fc.out_features
+        if hidden_dim is None:
+            assert dense_width % num_experts == 0, (
+                f"layer {layer}: the dense MLP's hidden width {dense_width} does not split evenly "
+                f"into {num_experts} experts"
+            )
+        dense_weights = block.mlp.c_fc.weight.numel() + block.mlp.c_proj.weight.numel()
         block.mlp = Mixture(
             input_dim=block.mlp.c_fc.in_features,
             output_dim=block.mlp.c_proj.out_features,
             num_experts=num_experts,
             k=layer_k,
-            hidden_dim=hidden_dim,
+            hidden_dim=hidden_dim if hidden_dim is not None else dense_width // num_experts,
         )
+        if hidden_dim is None:
+            # A partition must not add or lose weights. Biases are left out: each expert keeps its own
+            # output bias, so E experts have (E - 1) more output biases than the dense MLP.
+            expert_weights = sum(param.numel() for name, param in block.mlp.experts.named_parameters()
+                                 if name.endswith("weight"))
+            assert expert_weights == dense_weights, (
+                f"layer {layer}: experts have {expert_weights} weights, the dense MLP has {dense_weights}"
+            )
     return model
 
 
