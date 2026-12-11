@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1492 990" width="1492" height="990" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9C978C"/></marker></defs>
+<rect width="1492" height="990" fill="#FBFAF7"/>
+<text x="30" y="44" font-size="22" fill="#2A2A2A" text-anchor="start" font-weight="700" >The three models in configs/moe_vs_dense</text>
+<text x="30" y="68" font-size="13" fill="#6B675F" text-anchor="start" font-weight="400" >One block's feed-forward layer per model, drawn to scale in units of the model width h (h = 64, 128 or 256). Attention, embeddings and the other 7 blocks are identical across the three.</text>
+<text x="30" y="86" font-size="13" fill="#6B675F" text-anchor="start" font-weight="400" >A matrix's area is its weight count. Grid squares are h/2 × h/2, so four of them make h².</text>
+<rect x="20" y="110" width="370" height="580" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="40" y="140" font-size="18" fill="#244A75" text-anchor="start" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_full</text>
+<text x="40" y="162" font-size="13" fill="#2A2A2A" text-anchor="start" font-weight="700" >Same total size as the MoE</text>
+<text x="40" y="180" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >mlp_width = 4h (GPT-Neo default)</text>
+<rect x="40" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="46" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">x</text>
+<text x="46" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<line x1="56" y1="400" x2="80" y2="400" stroke="#3B6EA8" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="84" y="240.0" width="80" height="320" rx="0" fill="#C9DBEF" stroke="#3B6EA8" stroke-width="1.2"/>
+<path d="M124.0 240.0V560.0M84 280.0H164M84 320.0H164M84 360.0H164M84 400.0H164M84 440.0H164M84 480.0H164M84 520.0H164" stroke="#3B6EA8" stroke-width="0.5" opacity="0.45"/>
+<rect x="174" y="240.0" width="12" height="320" rx="2" fill="#3B6EA8" stroke="#3B6EA8" stroke-width="1.2"/>
+<rect x="196" y="240.0" width="80" height="320" rx="0" fill="#C9DBEF" stroke="#3B6EA8" stroke-width="1.2"/>
+<path d="M236.0 240.0V560.0M196 280.0H276M196 320.0H276M196 360.0H276M196 400.0H276M196 440.0H276M196 480.0H276M196 520.0H276" stroke="#3B6EA8" stroke-width="0.5" opacity="0.45"/>
+<path d="M84 218.0V226.0M164 218.0V226.0M84 222.0H164" stroke="#244A75" stroke-width="1"/>
+<rect x="113.0" y="214.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="124.0" y="226.0" font-size="12" fill="#244A75" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M196 218.0V226.0M276 218.0V226.0M196 222.0H276" stroke="#244A75" stroke-width="1"/>
+<rect x="225.0" y="214.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="236.0" y="226.0" font-size="12" fill="#244A75" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M286 240.0H294M286 560.0H294M290 240.0V560.0" stroke="#244A75" stroke-width="1"/>
+<text x="298" y="398" font-size="13" fill="#244A75" text-anchor="start" font-weight="700" font-style="italic">4h</text>
+<text x="298" y="414" font-size="11" fill="#244A75" text-anchor="start" font-weight="400" >hidden</text>
+<line x1="332" y1="400" x2="352" y2="400" stroke="#3B6EA8" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="356" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="362" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">y</text>
+<text x="362" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<text x="124.0" y="604" font-size="12" fill="#244A75" text-anchor="middle" font-weight="700" >W_in</text>
+<text x="124.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >h × 4h</text>
+<text x="124.0" y="636" font-size="11" fill="#244A75" text-anchor="middle" font-weight="700" >= 4h²</text>
+<text x="180" y="604" font-size="12" fill="#244A75" text-anchor="middle" font-weight="700" >GELU</text>
+<text x="180" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" ></text>
+<text x="180" y="636" font-size="11" fill="#244A75" text-anchor="middle" font-weight="700" ></text>
+<text x="236.0" y="604" font-size="12" fill="#244A75" text-anchor="middle" font-weight="700" >W_out</text>
+<text x="236.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >4h × h</text>
+<text x="236.0" y="636" font-size="11" fill="#244A75" text-anchor="middle" font-weight="700" >= 4h²</text>
+<text x="205.0" y="670" font-size="13" fill="#244A75" text-anchor="middle" font-weight="700" >8h² weights, all used by every token</text>
+<rect x="406" y="110" width="680" height="580" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="426" y="140" font-size="18" fill="#8A3A0E" text-anchor="start" font-weight="700" font-family="ui-monospace, Menlo, monospace">moe_8x_k2</text>
+<text x="426" y="162" font-size="13" fill="#2A2A2A" text-anchor="start" font-weight="700" >The dense layer cut into 8 experts, 2 used per token</text>
+<text x="426" y="180" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >each expert is 4h / 8 = h/2 wide · top_k = 2 · load-balance α = 0.01</text>
+<rect x="426" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="432" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">x</text>
+<text x="432" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<line x1="442" y1="400" x2="464" y2="400" stroke="#C2571A" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="468" y="395" width="80" height="10" rx="0" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<path d="M468 370V378M548 370V378M468 374H548" stroke="#8A3A0E" stroke-width="1"/>
+<rect x="497.0" y="366" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="508.0" y="378" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<text x="508.0" y="354" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" >Router</text>
+<text x="508.0" y="426" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >h × 8</text>
+<text x="508.0" y="441" font-size="11" fill="#8A3A0E" text-anchor="middle" font-weight="700" >≈ 0</text>
+<line x1="552" y1="400" x2="570" y2="400" stroke="#C2571A" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="574" y="374" width="66" height="52" rx="6" fill="#FFFFFF" stroke="#C2571A" stroke-width="1.2"/>
+<text x="607" y="394" font-size="11" fill="#8A3A0E" text-anchor="middle" font-weight="700" >pick top 2</text>
+<text x="607" y="409" font-size="11" fill="#8A3A0E" text-anchor="middle" font-weight="400" >of 8</text>
+<rect x="690" y="219.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 219.0V259.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="219.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="219.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 219.0V259.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="243.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E1</text>
+<rect x="690" y="265.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 265.0V305.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="265.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="265.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 265.0V305.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="289.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E2</text>
+<rect x="690" y="311.0" width="80" height="40.0" rx="0" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<path d="M730.0 311.0V351.0" stroke="#C2571A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="311.0" width="12" height="40.0" rx="2" fill="#C2571A" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="802" y="311.0" width="80" height="40.0" rx="0" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<path d="M842.0 311.0V351.0" stroke="#C2571A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="335.0" font-size="11" fill="#8A3A0E" text-anchor="end" font-weight="700" >E3</text>
+<rect x="690" y="357.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 357.0V397.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="357.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="357.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 357.0V397.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="381.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E4</text>
+<rect x="690" y="403.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 403.0V443.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="403.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="403.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 403.0V443.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="427.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E5</text>
+<rect x="690" y="449.0" width="80" height="40.0" rx="0" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<path d="M730.0 449.0V489.0" stroke="#C2571A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="449.0" width="12" height="40.0" rx="2" fill="#C2571A" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="802" y="449.0" width="80" height="40.0" rx="0" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<path d="M842.0 449.0V489.0" stroke="#C2571A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="473.0" font-size="11" fill="#8A3A0E" text-anchor="end" font-weight="700" >E6</text>
+<rect x="690" y="495.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 495.0V535.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="495.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="495.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 495.0V535.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="519.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E7</text>
+<rect x="690" y="541.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M730.0 541.0V581.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<rect x="780" y="541.0" width="12" height="40.0" rx="2" fill="#E2B79A" stroke="#E2B79A" stroke-width="1.2"/>
+<rect x="802" y="541.0" width="80" height="40.0" rx="0" fill="#FBEFE6" stroke="#E2B79A" stroke-width="1.2"/>
+<path d="M842.0 541.0V581.0" stroke="#E2B79A" stroke-width="0.5" opacity="0.45"/>
+<text x="682" y="565.0" font-size="11" fill="#B98E73" text-anchor="end" font-weight="700" >E8</text>
+<line x1="640" y1="400" x2="660" y2="331.0" stroke="#C2571A" stroke-width="1.6" marker-end="url(#ar)"/>
+<line x1="640" y1="400" x2="660" y2="469.0" stroke="#C2571A" stroke-width="1.6" marker-end="url(#ar)"/>
+<path d="M690 197.0V205.0M770 197.0V205.0M690 201.0H770" stroke="#8A3A0E" stroke-width="1"/>
+<rect x="719.0" y="193.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="730.0" y="205.0" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M802 197.0V205.0M882 197.0V205.0M802 201.0H882" stroke="#8A3A0E" stroke-width="1"/>
+<rect x="831.0" y="193.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="842.0" y="205.0" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M890 219.0H898M890 259.0H898M894 219.0V259.0" stroke="#8A3A0E" stroke-width="1"/>
+<text x="902" y="244.0" font-size="12" fill="#8A3A0E" text-anchor="start" font-weight="700" font-style="italic">h/2</text>
+<path d="M930 219.0H938M930 581.0H938M934 219.0V581.0" stroke="#8A3A0E" stroke-width="1"/>
+<text x="942" y="557.0" font-size="12" fill="#8A3A0E" text-anchor="start" font-weight="700" font-style="italic">8 × h/2</text>
+<text x="942" y="573.0" font-size="12" fill="#8A3A0E" text-anchor="start" font-weight="700" font-style="italic">= 4h</text>
+<line x1="882" y1="331.0" x2="1005" y2="400" stroke="#C2571A" stroke-width="1.6"/>
+<line x1="882" y1="469.0" x2="1005" y2="400" stroke="#C2571A" stroke-width="1.6"/>
+<circle cx="1016" cy="400" r="11" fill="#FFFFFF" stroke="#C2571A" stroke-width="1.4"/>
+<text x="1016" y="405" font-size="14" fill="#8A3A0E" text-anchor="middle" font-weight="700" >Σ</text>
+<line x1="1027" y1="400" x2="1046" y2="400" stroke="#C2571A" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="1050" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="1056" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">y</text>
+<text x="1056" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<text x="730.0" y="604" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" >W_in</text>
+<text x="730.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >8 × (h × h/2)</text>
+<text x="730.0" y="636" font-size="11" fill="#8A3A0E" text-anchor="middle" font-weight="700" >= 4h²</text>
+<text x="842.0" y="604" font-size="12" fill="#8A3A0E" text-anchor="middle" font-weight="700" >W_out</text>
+<text x="842.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >8 × (h/2 × h)</text>
+<text x="842.0" y="636" font-size="11" fill="#8A3A0E" text-anchor="middle" font-weight="700" >= 4h²</text>
+<text x="746.0" y="670" font-size="13" fill="#8A3A0E" text-anchor="middle" font-weight="700" >8h² weights stored, 2h² used per token  (+ router ≈ 8h, under 1%)</text>
+<rect x="1102" y="110" width="370" height="580" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="1122" y="140" font-size="18" fill="#23573A" text-anchor="start" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_active</text>
+<text x="1122" y="162" font-size="13" fill="#2A2A2A" text-anchor="start" font-weight="700" >Same compute per token as the MoE</text>
+<text x="1122" y="180" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >mlp_width = h  (= 4h × 2 / 8)</text>
+<rect x="1122" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="1128" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">x</text>
+<text x="1128" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<line x1="1138" y1="400" x2="1162" y2="400" stroke="#3E8A55" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="1166" y="360.0" width="80" height="80" rx="0" fill="#CFE6D3" stroke="#3E8A55" stroke-width="1.2"/>
+<path d="M1206.0 360.0V440.0M1166 400.0H1246" stroke="#3E8A55" stroke-width="0.5" opacity="0.45"/>
+<rect x="1256" y="360.0" width="12" height="80" rx="2" fill="#3E8A55" stroke="#3E8A55" stroke-width="1.2"/>
+<rect x="1278" y="360.0" width="80" height="80" rx="0" fill="#CFE6D3" stroke="#3E8A55" stroke-width="1.2"/>
+<path d="M1318.0 360.0V440.0M1278 400.0H1358" stroke="#3E8A55" stroke-width="0.5" opacity="0.45"/>
+<path d="M1166 338.0V346.0M1246 338.0V346.0M1166 342.0H1246" stroke="#23573A" stroke-width="1"/>
+<rect x="1195.0" y="334.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="1206.0" y="346.0" font-size="12" fill="#23573A" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M1278 338.0V346.0M1358 338.0V346.0M1278 342.0H1358" stroke="#23573A" stroke-width="1"/>
+<rect x="1307.0" y="334.0" width="22" height="15" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="1318.0" y="346.0" font-size="12" fill="#23573A" text-anchor="middle" font-weight="700" font-style="italic">h</text>
+<path d="M1368 360.0H1376M1368 440.0H1376M1372 360.0V440.0" stroke="#23573A" stroke-width="1"/>
+<text x="1380" y="398" font-size="13" fill="#23573A" text-anchor="start" font-weight="700" font-style="italic">h</text>
+<text x="1380" y="414" font-size="11" fill="#23573A" text-anchor="start" font-weight="400" >hidden</text>
+<line x1="1414" y1="400" x2="1434" y2="400" stroke="#3E8A55" stroke-width="1.4" marker-end="url(#ar)"/>
+<rect x="1438" y="360.0" width="12" height="80" rx="2" fill="#FFFFFF" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="1444" y="458.0" font-size="13" fill="#2A2A2A" text-anchor="middle" font-weight="700" font-style="italic">y</text>
+<text x="1444" y="473.0" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" font-style="italic">h</text>
+<text x="1206.0" y="604" font-size="12" fill="#23573A" text-anchor="middle" font-weight="700" >W_in</text>
+<text x="1206.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >h × h</text>
+<text x="1206.0" y="636" font-size="11" fill="#23573A" text-anchor="middle" font-weight="700" >= h²</text>
+<text x="1262" y="604" font-size="12" fill="#23573A" text-anchor="middle" font-weight="700" >GELU</text>
+<text x="1262" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" ></text>
+<text x="1262" y="636" font-size="11" fill="#23573A" text-anchor="middle" font-weight="700" ></text>
+<text x="1318.0" y="604" font-size="12" fill="#23573A" text-anchor="middle" font-weight="700" >W_out</text>
+<text x="1318.0" y="620" font-size="11" fill="#6B675F" text-anchor="middle" font-weight="400" >h × h</text>
+<text x="1318.0" y="636" font-size="11" fill="#23573A" text-anchor="middle" font-weight="700" >= h²</text>
+<text x="1287.0" y="670" font-size="13" fill="#23573A" text-anchor="middle" font-weight="700" >2h² weights, all used by every token</text>
+<text x="30" y="730" font-size="15" fill="#2A2A2A" text-anchor="start" font-weight="700" >Feed-forward weights per block, in h²</text>
+<text x="236" y="756" font-size="12" fill="#6B675F" text-anchor="end" font-weight="700" >stored (size)</text>
+<text x="236" y="780" font-size="12" fill="#244A75" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_full</text>
+<rect x="250.0" y="766" width="272.0" height="20" rx="2" fill="#C9DBEF" stroke="#3B6EA8" stroke-width="1.2"/>
+<text x="532" y="781" font-size="13" fill="#244A75" text-anchor="start" font-weight="700" font-style="italic">8h²</text>
+<text x="236" y="808" font-size="12" fill="#8A3A0E" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">moe_8x_k2</text>
+<rect x="250.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="284.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="318.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="352.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="386.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="420.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="454.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="488.0" y="794" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<text x="532" y="809" font-size="13" fill="#8A3A0E" text-anchor="start" font-weight="700" font-style="italic">8h²</text>
+<text x="236" y="836" font-size="12" fill="#23573A" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_active</text>
+<rect x="250.0" y="822" width="68.0" height="20" rx="2" fill="#CFE6D3" stroke="#3E8A55" stroke-width="1.2"/>
+<text x="328" y="837" font-size="13" fill="#23573A" text-anchor="start" font-weight="700" font-style="italic">2h²</text>
+<path d="M586 776H592V804H586" fill="none" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="602" y="795.0" font-size="13" fill="#2A2A2A" text-anchor="start" font-weight="700" >equal size</text>
+<text x="236" y="870" font-size="12" fill="#6B675F" text-anchor="end" font-weight="700" >used per token (compute)</text>
+<text x="236" y="894" font-size="12" fill="#244A75" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_full</text>
+<rect x="250.0" y="880" width="272.0" height="20" rx="2" fill="#C9DBEF" stroke="#3B6EA8" stroke-width="1.2"/>
+<text x="532" y="895" font-size="13" fill="#244A75" text-anchor="start" font-weight="700" font-style="italic">8h²</text>
+<text x="236" y="922" font-size="12" fill="#8A3A0E" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">moe_8x_k2</text>
+<rect x="250.0" y="908" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<rect x="284.0" y="908" width="34.0" height="20" rx="2" fill="#E98A52" stroke="#C2571A" stroke-width="1.2"/>
+<text x="328" y="923" font-size="13" fill="#8A3A0E" text-anchor="start" font-weight="700" font-style="italic">2h²</text>
+<text x="236" y="950" font-size="12" fill="#23573A" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_active</text>
+<rect x="250.0" y="936" width="68.0" height="20" rx="2" fill="#CFE6D3" stroke="#3E8A55" stroke-width="1.2"/>
+<text x="328" y="951" font-size="13" fill="#23573A" text-anchor="start" font-weight="700" font-style="italic">2h²</text>
+<path d="M586 918H592V946H586" fill="none" stroke="#2A2A2A" stroke-width="1.2"/>
+<text x="602" y="937.0" font-size="13" fill="#2A2A2A" text-anchor="start" font-weight="700" >equal compute</text>
+<text x="940" y="730" font-size="15" fill="#2A2A2A" text-anchor="start" font-weight="700" >Whole model, non-embedding parameters</text>
+<text x="940" y="750" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >total, and used per token where it differs</text>
+<text x="940" y="786" font-size="12" fill="#2A2A2A" text-anchor="start" font-weight="700" font-family="ui-monospace, Menlo, monospace">h</text>
+<text x="1070" y="786" font-size="12" fill="#244A75" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_full</text>
+<text x="1270" y="786" font-size="12" fill="#8A3A0E" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">moe_8x_k2</text>
+<text x="1430" y="786" font-size="12" fill="#23573A" text-anchor="end" font-weight="700" font-family="ui-monospace, Menlo, monospace">dense_active</text>
+<line x1="940" y1="796" x2="1430" y2="796" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="940" y="822" font-size="14" fill="#2A2A2A" text-anchor="start" font-weight="400" >64</text>
+<text x="1070" y="822" font-size="14" fill="#244A75" text-anchor="end" font-weight="700" >398K</text>
+<text x="1270" y="822" font-size="14" fill="#8A3A0E" text-anchor="end" font-weight="700" >406K / 205K</text>
+<text x="1430" y="822" font-size="14" fill="#23573A" text-anchor="end" font-weight="700" >200K</text>
+<text x="940" y="852" font-size="14" fill="#2A2A2A" text-anchor="start" font-weight="400" >128</text>
+<text x="1070" y="852" font-size="14" fill="#244A75" text-anchor="end" font-weight="700" >1.58M</text>
+<text x="1270" y="852" font-size="14" fill="#8A3A0E" text-anchor="end" font-weight="700" >1.60M / 803K</text>
+<text x="1430" y="852" font-size="14" fill="#23573A" text-anchor="end" font-weight="700" >794K</text>
+<text x="940" y="882" font-size="14" fill="#2A2A2A" text-anchor="start" font-weight="400" >256</text>
+<text x="1070" y="882" font-size="14" fill="#244A75" text-anchor="end" font-weight="700" >6.31M</text>
+<text x="1270" y="882" font-size="14" fill="#8A3A0E" text-anchor="end" font-weight="700" >6.34M / 3.18M</text>
+<text x="1430" y="882" font-size="14" fill="#23573A" text-anchor="end" font-weight="700" >3.16M</text>
+<text x="940" y="926" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >The MoE sits between the two: as big as dense_full, as cheap per token as dense_active.</text>
+<text x="940" y="944" font-size="12" fill="#6B675F" text-anchor="start" font-weight="400" >Everything scales with h², so the picture is the same at every width.</text>
+</svg>
