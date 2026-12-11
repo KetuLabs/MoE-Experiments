@@ -1,2 +1,3 @@
 runs/**/best.pt filter=lfs diff=lfs merge=lfs -text
 runs_v1_expert_layernorm/**/best.pt filter=lfs diff=lfs merge=lfs -text
+runs_v2_full_width_experts/**/best.pt filter=lfs diff=lfs merge=lfs -text

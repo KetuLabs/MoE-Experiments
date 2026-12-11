@@ -7,6 +7,7 @@ archive/
 logs/
 runs/*/checkpoints/
 runs_v1_expert_layernorm/*/checkpoints/
+runs_v2_full_width_experts/*/checkpoints/
 tinystories_tok_*/
 /checkpoints/toy_moe.pt
 /checkpoints/tinystories_moe_frozen.pt
