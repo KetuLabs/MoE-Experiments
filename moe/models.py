@@ -22,9 +22,23 @@ def load_model(model_name):
     return AutoModelForCausalLM.from_pretrained(model_name)
 
 
-def get_model_untrained(model_name):
-    """Same architecture as the checkpoint, random weights."""
-    return AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(model_name))
+def get_model_untrained(model_name, hidden_size=None, mlp_width=None):
+    """Same architecture as the checkpoint, random weights.
+
+    hidden_size / mlp_width (None = the checkpoint's): resize the model width and the feed-forward width
+    (GPT-Neo's intermediate_size). The number of layers and attention heads stays the checkpoint's, so
+    hidden_size must be divisible by its number of heads (16 for TinyStories-1M).
+    """
+    config = AutoConfig.from_pretrained(model_name)
+    if hidden_size is not None:
+        if hidden_size % config.num_heads:
+            raise ValueError(f"hidden_size={hidden_size} must be divisible by num_heads={config.num_heads}")
+        config.hidden_size = hidden_size
+        if mlp_width is None:
+            config.intermediate_size = None  # GPT-Neo's default: 4 x hidden_size
+    if mlp_width is not None:
+        config.intermediate_size = mlp_width
+    return AutoModelForCausalLM.from_config(config)
 
 
 def build_model(cfg, pretrained=None):
@@ -36,9 +50,12 @@ def build_model(cfg, pretrained=None):
     """
     torch.manual_seed(cfg.seed)
     pretrained = cfg.pretrained if pretrained is None else pretrained
-    model = load_model(cfg.model_name) if pretrained else get_model_untrained(cfg.model_name)
+    if pretrained:
+        model = load_model(cfg.model_name)
+    else:
+        model = get_model_untrained(cfg.model_name, hidden_size=cfg.hidden_size, mlp_width=cfg.mlp_width)
     if cfg.num_experts_per_layer is not None:
-        model = replace_mlps(model, cfg.num_experts_per_layer, k=cfg.top_k)
+        model = replace_mlps(model, cfg.num_experts_per_layer, k=cfg.top_k, hidden_dim=cfg.expert_width)
     return model
 
 
