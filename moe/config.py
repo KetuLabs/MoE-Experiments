@@ -23,7 +23,8 @@ LR_SCHEDULES = ("cosine", "constant")
 NAME_TAGS = (("batch_size", "bs"), ("epochs", "ep"), ("train_size", "n"), ("lr_schedule", ""),
              ("warmup_fraction", "wu"), ("weight_decay", "wd"), ("grad_clip", "clip"),
              ("load_balance_alpha", "lb"), ("router_z_alpha", "z"), ("train_full_model", "full"),
-             ("freeze_backbone_epochs", "frz"), ("unfrozen_lr", "ulr"))
+             ("freeze_backbone_epochs", "frz"), ("unfrozen_lr", "ulr"),
+             ("hidden_size", "d"), ("mlp_width", "mlp"), ("expert_width", "ew"))
 
 
 @dataclass
@@ -52,11 +53,21 @@ class RunConfig:
     # list with one entry per layer, e.g. [2, 1, 2, 2, 4, 2, 2, 1]. A list of equal numbers becomes that number.
     # With top_k=1 the chosen expert's weight is always 1, so that layer's router learns only from the
     # router losses below, never from the LM loss.
-    # TODO: Expert width (replace_mlps' hidden_dim; default 2 x 64 = 128, half the dense MLP's 256), for
-    #       parameter-matched comparisons such as 8 narrow experts vs. 4 wide ones.
     pretrained: bool = False
     num_experts_per_layer: Optional[list] = None
     top_k: Union[int, list] = 2
+
+    # Model size, for comparing dense and MoE models across scales (None = the checkpoint's own design).
+    #   hidden_size:  model width (d_model). From scratch only: a pretrained checkpoint has its own.
+    #   mlp_width:    a dense model's feed-forward width (GPT-Neo's intermediate_size; None = 4 x hidden_size,
+    #                 256 for TinyStories-1M). From scratch only, and only for dense models.
+    #   expert_width: each expert's hidden width (None = 2 x hidden_size, so 2 experts per token do the
+    #                 same work as the dense feed-forward). MoE only.
+    # With the defaults, a dense model of mlp_width 4h uses the same compute per token as an MoE with
+    # top_k=2, and one of mlp_width (experts x 2h) has the same total size as that MoE.
+    hidden_size: Optional[int] = None
+    mlp_width: Optional[int] = None
+    expert_width: Optional[int] = None
 
     # Router losses added to the LM loss, each scaled by its alpha (0 = off). Logged losses stay the
     # plain LM loss, so runs with different alphas compare directly.
@@ -114,6 +125,7 @@ class RunConfig:
         if self.eval_every is not None and self.eval_every < 0:
             raise ValueError(f"eval_every must be >= 0 or None, got {self.eval_every}")
         self._check_top_k()
+        self._check_size()
         if self.num_experts_per_layer is None and (not self.train_full_model or self.freeze_backbone_epochs):
             raise ValueError("A dense model has no MoE layers to train on their own")
         if self.freeze_backbone_epochs and not self.train_full_model:
@@ -138,6 +150,20 @@ class RunConfig:
                 raise ValueError(f"layer {layer}: top_k={k} needs 1 <= top_k <= its expert count ({count})")
         if per_layer and len(set(top_k)) == 1:
             self.top_k = top_k[0]  # the same model must get the same run name and config.json
+
+    def _check_size(self):
+        for key in ("hidden_size", "mlp_width", "expert_width"):
+            value = getattr(self, key)
+            if value is not None and (not isinstance(value, int) or value < 1):
+                raise ValueError(f"{key} must be a positive integer or None, got {value!r}")
+        if self.pretrained and (self.hidden_size is not None or self.mlp_width is not None):
+            raise ValueError("hidden_size and mlp_width change the model's shape, so they need pretrained=False "
+                             "(a pretrained checkpoint has its own)")
+        if self.mlp_width is not None and self.num_experts_per_layer is not None:
+            raise ValueError("mlp_width sets a dense model's feed-forward width; an MoE replaces those layers "
+                             "(set expert_width instead)")
+        if self.expert_width is not None and self.num_experts_per_layer is None:
+            raise ValueError("expert_width needs num_experts_per_layer (a dense model has no experts)")
 
     def run_name(self):
         """`name` if given, otherwise built from the settings, e.g. dense_lr0.001_s0 or
