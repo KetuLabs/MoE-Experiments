@@ -33,13 +33,33 @@ DEAD_SHARE = 0.1  # an expert is "dead" when it gets less than a tenth of an eve
 # Loading
 
 
+def variant(config):
+    """How a run was trained, apart from its shape, top_k, balancing and seed.
+
+    "standard" = the whole model trained from the start at the usual learning rate with no router z-loss;
+    otherwise a short label: "experts only" (backbone frozen throughout), "staged" (backbone frozen for
+    the first freeze_backbone_epochs, with the learning rates if they differ) or "z-loss <strength>".
+    """
+    if not config.get("train_full_model", True):
+        return "experts only"
+    if config.get("freeze_backbone_epochs", 0):
+        label = "staged"
+        if config.get("unfrozen_lr") is not None:
+            label += f", lr {config['lr']:g} then {config['unfrozen_lr']:g}"
+        return label
+    if config.get("router_z_alpha", 0):
+        return f"z-loss {config['router_z_alpha']:g}"
+    return "standard"
+
+
 def load_run(run_dir):
     """One run's snapshots and the settings that matter here.
 
     Returns a dict:
         name, run_dir, config (config.json as a dict)
         experts   (L,) expert count per MoE layer;  top_k (L,) experts per token per layer
-        alpha     load_balance_alpha;  seed
+        alpha     load_balance_alpha;  seed;  variant (see variant())
+        test_loss from results.json (NaN if the run has none)
         steps     (T,) training step of every snapshot
         valid_loss, lr (T,)
         shares    (T, L, E_l) nested lists: shares[t][layer][expert]
@@ -47,6 +67,11 @@ def load_run(run_dir):
     with open(os.path.join(run_dir, "config.json")) as f:
         config = json.load(f)
     rows = list(csv.DictReader(open(os.path.join(run_dir, "steps.csv"))))
+    results_path = os.path.join(run_dir, "results.json")
+    test_loss = NAN
+    if os.path.exists(results_path):
+        with open(results_path) as f:
+            test_loss = json.load(f).get("test_loss", NAN)
     experts = config["num_experts_per_layer"] or []
     top_k = config["top_k"] if isinstance(config["top_k"], list) else [config["top_k"]] * len(experts)
     return {
@@ -57,6 +82,8 @@ def load_run(run_dir):
         "top_k": top_k,
         "alpha": config["load_balance_alpha"],
         "seed": config["seed"],
+        "variant": variant(config),
+        "test_loss": test_loss,
         "steps": [int(r["step"]) for r in rows],
         "valid_loss": [float(r["valid_loss"]) for r in rows],
         "lr": [float(r["lr"]) for r in rows],
@@ -76,8 +103,13 @@ def load_runs(runs_root="runs"):
     return runs
 
 
-def find(runs, experts=None, top_k=None, alpha=None, seed=None):
-    """Runs matching every given setting. experts/top_k: a list per layer, or one number for every layer."""
+def find(runs, experts=None, top_k=None, alpha=None, seed=None, variant="standard"):
+    """Runs matching every given setting. experts/top_k: a list per layer, or one number for every layer.
+
+    variant: "standard" (default) keeps only runs trained the usual way, so frozen-backbone and z-loss
+    runs never slip into a comparison of shapes, top_k or balancing; pass a label to pick those, or None
+    for every run.
+    """
     def per_layer(value, run):
         return value if isinstance(value, list) else [value] * len(run["experts"])
 
@@ -85,7 +117,8 @@ def find(runs, experts=None, top_k=None, alpha=None, seed=None):
             if (experts is None or run["experts"] == per_layer(experts, run))
             and (top_k is None or run["top_k"] == per_layer(top_k, run))
             and (alpha is None or run["alpha"] == alpha)
-            and (seed is None or run["seed"] == seed)]
+            and (seed is None or run["seed"] == seed)
+            and (variant is None or run["variant"] == variant)]
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -168,7 +201,7 @@ def layer_table(run, tolerance=0.05):
     for layer, (count, k) in enumerate(zip(run["experts"], run["top_k"])):
         even, change = layer_curves(run, layer)
         rows.append({
-            "run": run["name"], "seed": run["seed"], "alpha": run["alpha"],
+            "run": run["name"], "seed": run["seed"], "alpha": run["alpha"], "variant": run["variant"],
             "layer": layer, "experts": count, "top_k": k,
             "makes_choice": makes_choice(run, layer), "frozen_router": frozen_router(run, layer),
             "evenness_start": even[0], "evenness_end": even[-1],
@@ -183,6 +216,35 @@ def layer_table(run, tolerance=0.05):
 def summary_table(runs, tolerance=0.05):
     """layer_table for every run, concatenated."""
     return [row for run in runs for row in layer_table(run, tolerance)]
+
+
+def run_table(runs):
+    """One row per run: settings, test loss and its routing in brief (list of dicts, ready for pandas).
+
+    Evenness columns average the layers that make a choice and have a router that learns; "late" is
+    layers 5-7. dip = how far late-layer evenness falls from step 0 to its lowest point.
+    """
+    rows = []
+    for run in runs:
+        learned = [layer for layer in range(len(run["experts"]))
+                   if makes_choice(run, layer) and not frozen_router(run, layer)]
+        late = [layer for layer in learned if layer >= 5]
+        late_curve = mean_curve([layer_curves(run, layer)[0] for layer in late]) if late else []
+        rows.append({
+            "run": run["name"], "shape": shape_label(run), "alpha": run["alpha"], "variant": run["variant"],
+            "seed": run["seed"], "test_loss": run["test_loss"],
+            "evenness_end": _mean([layer_curves(run, layer)[0][-1] for layer in learned]),
+            "late_evenness_end": late_curve[-1] if late else NAN,
+            "late_dip": late_curve[0] - min(late_curve) if late else NAN,
+            "dead_experts": sum(1 for d in dead_experts(run) if not frozen_router(run, d["layer"])),
+        })
+    return rows
+
+
+def _mean(values):
+    """Mean ignoring NaN (NaN if nothing is left)."""
+    kept = [v for v in values if v == v]
+    return sum(kept) / len(kept) if kept else NAN
 
 
 def mean_curve(curves):
@@ -211,7 +273,9 @@ GRID = "#e6e6e6"
 # Evenly spaced in OKLab lightness so neighbouring layers stay distinguishable (checked with the dataviz
 # palette validator, --ordinal).
 BLUE_RAMP = ["#84b9f3", "#71a4de", "#5f8fc9", "#4d7bb5", "#3c67a0", "#2b548d", "#1b4179", "#0a2f66"]
-CATEGORICAL = ["#257de0", "#f47230", "#00b894"]   # identity, at most three per chart
+# Identity (unordered groups), in this fixed order; at most four per chart. Checked with the dataviz palette
+# validator: passes, with a contrast warning, so every chart using it also names its lines directly.
+CATEGORICAL = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 MUTED = "#b3b3b3"
 
 
@@ -355,7 +419,8 @@ def plot_evenness_map(runs, title, value="evenness_end", tolerance=0.05):
             ax.text(layer, i, note, ha="center", va="center", fontsize=7,
                     color="#ffffff" if dark else TEXT)
     ax.set_yticks(range(len(runs)))
-    ax.set_yticklabels([shape_label(r) + (f"  α={r['alpha']:g}" if r["alpha"] else "") for r in runs],
+    ax.set_yticklabels([shape_label(r) + (f"  α={r['alpha']:g}" if r["alpha"] else "")
+                        + (f"  ({r['variant']})" if r["variant"] != "standard" else "") for r in runs],
                        fontsize=8, color=TEXT_2)
     ax.set_xticks(range(L))
     ax.set_xticklabels([f"layer {i}" for i in range(L)], fontsize=8, color=TEXT_2)
@@ -372,33 +437,110 @@ def plot_evenness_map(runs, title, value="evenness_end", tolerance=0.05):
     return fig
 
 
-def plot_groups_over_time(groups, layers=None, title=None, warmup_step=None):
-    """Mean evenness over training (averaged over `layers`, default all that make a choice), one line per group.
+def plot_groups_over_time(groups, layers=None, title=None, warmup_step=None, measure="evenness",
+                          categorical=False):
+    """One line per group over training (seeds averaged): mean evenness over `layers` (default every layer
+    that makes a choice), or measure="valid_loss".
 
-    groups: label -> list of runs (seeds are averaged). Ordered groups (e.g. alpha low -> high) get the
-    ordinal blue ramp; pass at most 8.
+    groups: label -> list of runs. Ordered groups (e.g. alpha low -> high) get the ordinal blue ramp (at
+    most 8); categorical=True gives unordered groups the categorical colors instead (at most 4).
     """
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(7.5, 3.8))
-    colors = ramp(len(groups))
+    colors = CATEGORICAL[:len(groups)] if categorical else ramp(len(groups))
     curves, labels = [], []
     for (label, runs), color in zip(groups.items(), colors):
-        chosen = layers if layers is not None else range(len(runs[0]["experts"]))
-        per_run = [mean_curve([layer_curves(r, layer)[0] for layer in chosen]) for r in runs]
-        curve = mean_curve(per_run)
-        ax.plot(runs[0]["steps"], curve, color=color, linewidth=2)
+        if measure == "valid_loss":
+            steps = runs[0]["steps"][1:]                   # step 0 (untrained) would flatten the plot
+            curve = mean_curve([r["valid_loss"][1:] for r in runs])
+        else:
+            steps = runs[0]["steps"]
+            chosen = layers if layers is not None else range(len(runs[0]["experts"]))
+            curve = mean_curve([mean_curve([layer_curves(r, layer)[0] for layer in chosen]) for r in runs])
+        ax.plot(steps, curve, color=color, linewidth=2)
         curves.append(curve)
         labels.append(label)
     which = "all layers" if layers is None else "layers " + ", ".join(map(str, layers))
-    _style(ax, title or f"Routing evenness over training ({which})", "training step",
-           "mean evenness (1 = even)")
+    if measure == "valid_loss":
+        _style(ax, title or "Validation loss over training", "training step", "validation loss")
+    else:
+        _style(ax, title or f"Routing evenness over training ({which})", "training step",
+               "mean evenness (1 = even)")
     _thousands(ax)
     if warmup_step:
         ax.axvline(warmup_step, color=MUTED, linewidth=1)
-    steps = next(iter(groups.values()))[0]["steps"]
-    ax.set_xlim(steps[0], steps[-1] * 1.18)
+    ax.set_xlim(steps[0] if measure == "valid_loss" else 0, steps[-1] * 1.3)
+    ax.set_xticks([t for t in ax.get_xticks() if 0 <= t <= steps[-1]])   # no ticks in the label margin
     _label_ends(ax, steps, curves, labels)
+    fig.tight_layout()
+    return fig
+
+
+def plot_layers_by_seed(groups, value="evenness_end", columns=4):
+    """Small multiples, one panel per group (label -> runs): a layer-by-layer value (default final evenness),
+    one line per seed, so you can see whether a pattern repeats across seeds. Same y-axis in every panel."""
+    import matplotlib.pyplot as plt
+
+    rows_needed = math.ceil(len(groups) / columns)
+    fig, axes = plt.subplots(rows_needed, columns, figsize=(3 * columns, 2.5 * rows_needed + 0.4),
+                             sharex=True, sharey=True, squeeze=False)
+    seeds = sorted({r["seed"] for runs in groups.values() for r in runs})
+    color = dict(zip(seeds, CATEGORICAL))
+    for ax, (label, runs) in zip(axes.flat, groups.items()):
+        for run in sorted(runs, key=lambda r: r["seed"]):
+            table = layer_table(run)
+            ax.plot([row["layer"] for row in table],
+                    [row[value] if row["makes_choice"] and not row["frozen_router"] else NAN for row in table],
+                    color=color[run["seed"]], linewidth=1.6, marker="o", markersize=3.5, label=f"seed {run['seed']}")
+        _style(ax, label)
+        ax.title.set_fontsize(9)
+        ax.set_xticks(range(len(runs[0]["experts"])))
+    for ax in axes.flat[len(groups):]:
+        ax.set_visible(False)
+    for ax in axes[-1]:
+        ax.set_xlabel("layer", fontsize=9, color=TEXT_2)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("final evenness" if value == "evenness_end" else value.replace("_", " "),
+                      fontsize=9, color=TEXT_2)
+    handles, labels = axes.flat[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncol=len(seeds), frameon=False, fontsize=8,
+               labelcolor=TEXT_2)
+    fig.suptitle("Gaps in a line: that layer makes no choice", x=0.01, ha="left", fontsize=9, color=TEXT_2)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return fig
+
+
+def plot_test_loss(rows, reference=None, title="Test loss by shape"):
+    """Dot plot. rows: label -> {series label -> runs}; each run is a dot, each series' mean a short bar.
+    Series are colored in the categorical order (at most 4). reference: {label: loss} drawn as gray lines.
+    Rows are drawn top to bottom in the order given."""
+    import matplotlib.pyplot as plt
+
+    series = list(dict.fromkeys(name for row in rows.values() for name in row))
+    color = dict(zip(series, CATEGORICAL))
+    fig, ax = plt.subplots(figsize=(8, 0.42 * len(rows) + 1.5))
+    offset = {name: (i - (len(series) - 1) / 2) * 0.22 for i, name in enumerate(series)}
+    for y, (label, row) in enumerate(rows.items()):
+        for name, runs in row.items():
+            losses = [r["test_loss"] for r in runs]
+            yy = y + offset[name]
+            ax.scatter(losses, [yy] * len(losses), s=26, color=color[name], alpha=0.8, linewidths=0, zorder=3)
+            if len(losses) > 1:
+                mean = sum(losses) / len(losses)
+                ax.plot([mean, mean], [yy - 0.09, yy + 0.09], color=color[name], linewidth=2.5, zorder=4)
+    for label, value in (reference or {}).items():
+        ax.axvline(value, color=MUTED, linewidth=1, zorder=1)
+        ax.annotate(label, (value, 1), xycoords=("data", "axes fraction"), xytext=(4, -10),
+                    textcoords="offset points", fontsize=8, color=TEXT_2)
+    ax.set_yticks(range(len(rows)))
+    ax.set_yticklabels(list(rows), fontsize=8, color=TEXT_2)
+    ax.invert_yaxis()
+    _style(ax, title, "test loss (lower is better)")
+    ax.grid(False, axis="y")
+    for name in series:
+        ax.scatter([], [], s=26, color=color[name], label=name)
+    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="lower right")
     fig.tight_layout()
     return fig
 
