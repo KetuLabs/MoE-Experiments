@@ -51,6 +51,16 @@ python -m moe.collect runs
 
 Each run writes its outputs to `runs/<name>/`: the exact `config.json`, a `provenance.json` log (git commit, GPU, timestamps), epoch-by-epoch `metrics.csv`, checkpoints (`last.pt` and `best.pt`), and final `results.json`. When sweeping hyperparameters like auxiliary loss weights or freezing schedules, give each config a distinct `"name"` so runs don't collide.
 
+### Dense vs. MoE: Knowledge and Reasoning Across Sizes
+
+`configs/dense_vs_moe/` trains, from scratch at three model widths (`hidden_size` 64, 128, 256; 2 seeds each), three models that bracket an MoE:
+
+- **dense small**: the MoE's compute per token (feed-forward width 4 × hidden);
+- **MoE**: 8 experts per layer, 2 used per token (`expert_width` defaults to 2 × hidden);
+- **dense large**: the MoE's total size (`mlp_width` = 16 × hidden = 8 experts × 2 × hidden).
+
+Where the MoE lands between the two dense models says how much of its extra parameters it really uses. Besides the test loss, every `run.py` run now writes `probes.json` (`moe/probes.py`): accuracy on knowledge probes (simple facts) and reasoning probes (who did what, recalling a made-up name, cause and effect, negation, agreement across a gap, order of events), each a prompt with a right and a wrong ending, mirrored so a model that prefers one ending scores 50%. It also records the test loss by position in the story, to show how much each model gains from context. Score an older run with `python -m moe.probes runs/<name>`.
+
 ### Why the Comparisons Are Trustworthy
 
 A lot of small details can silently invalidate an architecture comparison, so `run.py` enforces a few safeguards out of the box:
