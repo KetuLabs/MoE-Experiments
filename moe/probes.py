@@ -280,7 +280,7 @@ def continuation_logprobs(model, rows, pad_id, device, batch_size=64):
             positions = torch.arange(len(prompt) - 1, len(prompt) + len(cont) - 1, device=device)
             logprobs = F.log_softmax(_logits(model, hidden[i, positions]), dim=-1)
             targets = ids[i, len(prompt):len(prompt) + len(cont)]
-            out.append(float(logprobs.gather(1, targets[:, None]).double().sum()))
+            out.append(float(logprobs.gather(1, targets[:, None]).cpu().double().sum()))
     return out
 
 
@@ -342,9 +342,9 @@ def loss_by_position(model, loader, device, bucket=POSITION_BUCKET, max_batches=
         targets = labels[scored]
         positions = torch.arange(1, ids.shape[1], device=device).expand_as(labels)[scored]
         values = torch.cat([F.cross_entropy(_logits(model, hidden[i:i + CHUNK]), targets[i:i + CHUNK],
-                                            reduction="none").double()
+                                            reduction="none").cpu().double()
                             for i in range(0, len(targets), CHUNK)])
-        which = positions // bucket
+        which = (positions // bucket).cpu()
         for index in which.unique().tolist():
             picked = which == index
             sums[index] = sums.get(index, 0.0) + float(values[picked].sum())
