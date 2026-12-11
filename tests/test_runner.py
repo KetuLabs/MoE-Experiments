@@ -373,6 +373,46 @@ class Accounting(unittest.TestCase):
         RunConfig.load("configs/pretrained/moe_4x8_k2_staged.json")
 
 
+class ExpertPartition(TinyRun):
+    """replace_mlps splits each block's dense MLP evenly over that block's experts."""
+
+    def dense(self):
+        return build_model(self.config(num_experts_per_layer=None))
+
+    @staticmethod
+    def weights(module):
+        return sum(param.numel() for name, param in module.named_parameters() if name.endswith("weight"))
+
+    def test_experts_partition_the_dense_mlp(self):
+        dense = self.dense()
+        dense_mlps = [block.mlp for block in dense.transformer.h]
+        dense_width = dense_mlps[0].c_fc.out_features  # 64 in the tiny model
+        model = replace_mlps(self.dense(), [4, 2], k=2)
+        for mixture, dense_mlp, experts in zip([block.mlp for block in model.transformer.h], dense_mlps, [4, 2]):
+            self.assertEqual([expert.network[0].out_features for expert in mixture.experts],
+                             [dense_width // experts] * experts)
+            # Same weights as the dense MLP; only the per-expert output biases are extra.
+            self.assertEqual(self.weights(mixture.experts), self.weights(dense_mlp))
+
+    def test_uneven_split_fails(self):
+        with self.assertRaisesRegex(AssertionError, "does not split evenly into 3 experts"):
+            replace_mlps(self.dense(), [3, 2], k=2)
+
+    def test_explicit_hidden_dim_is_used_as_is(self):
+        model = replace_mlps(self.dense(), [3, 2], k=2, hidden_dim=10)  # no divisibility or size check
+        self.assertEqual({expert.network[0].out_features for block in model.transformer.h
+                          for expert in block.mlp.experts}, {10})
+
+    def test_weight_check_catches_a_bad_partition(self):
+        class TooWide(Mixture):
+            def __init__(self, input_dim, output_dim, num_experts=4, k=2, hidden_dim=None):
+                super().__init__(input_dim, output_dim, num_experts, k, hidden_dim + 1)
+
+        with mock.patch("moe.model.Mixture", TooWide):
+            with self.assertRaisesRegex(AssertionError, "weights"):
+                replace_mlps(self.dense(), [4, 2], k=2)
+
+
 class PerLayerTopK(TinyRun):
     EXPERTS, TOP_K = [4, 4], [3, 1]
 
