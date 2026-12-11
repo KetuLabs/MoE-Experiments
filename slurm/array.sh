@@ -3,10 +3,10 @@
 # Submit from the repo root; the --array range must cover the number of configs:
 #
 #   mkdir -p logs
-#   N=$(ls configs/pretrained/*.json | wc -l)
-#   sbatch --array=0-$((N - 1)) slurm/array.sh configs/pretrained
+#   N=$(find configs/load_balancing -maxdepth 1 -type f -name '*.json' | wc -l)
+#   sbatch --array=0-$((N - 1)) slurm/array.sh configs/load_balancing
 #
-# Task i trains the i-th config in sorted order. Resubmitting the same array resumes
+# Task i trains the i-th non-symlink config in sorted order. Resubmitting the same array resumes
 # unfinished runs (finished ones just re-evaluate and exit quickly).
 # Account: see slurm/train.sh.
 
@@ -23,7 +23,8 @@ CONFIG_DIR="${1:?usage: sbatch --array=0-N slurm/array.sh <config dir>}"
 cd "$SLURM_SUBMIT_DIR"
 source cluster_env.sh
 
-CONFIGS=($(ls "$CONFIG_DIR"/*.json | sort))
+# Skip symlinks (used to alias configs already run from another folder).
+CONFIGS=($(find "${CONFIG_DIR%/}" -maxdepth 1 -type f -name '*.json' | sort))
 CONFIG="${CONFIGS[$SLURM_ARRAY_TASK_ID]}"
 
 echo "Task $SLURM_ARRAY_TASK_ID of job $SLURM_ARRAY_JOB_ID on $(hostname), config $CONFIG"

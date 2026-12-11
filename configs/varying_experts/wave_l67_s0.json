@@ -1,8 +1,17 @@
 {
   "pretrained": true,
-  "seed": 1,
-  "num_experts_per_layer": [16, 16, 16, 16, 16, 16, 16, 16],
-  "top_k": 1,
+  "seed": 0,
+  "num_experts_per_layer": [
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    8,
+    8
+  ],
+  "top_k": 2,
   "load_balance_alpha": 0.0,
   "batch_size": 64,
   "train_size": 320000,
