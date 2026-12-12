@@ -1,0 +1,28 @@
+[
+  {
+    "time": "2026-12-11 15:34:03",
+    "git_commit": "6c117dd8287d64a2fcf2b6379fdb3e65a103e47a",
+    "git_dirty": false,
+    "host": "fc11006",
+    "slurm_job": "10066557",
+    "device": "NVIDIA H100 80GB HBM3 MIG 2g.20gb",
+    "torch": "2.14.1",
+    "transformers": "5.22.2",
+    "start_epoch": 0,
+    "fused_loss": false,
+    "triton_experts": false
+  },
+  {
+    "time": "2026-12-11 23:07:05",
+    "git_commit": "466dbd370ed6c990cf95f9145d48d0a69ffb12fb",
+    "git_dirty": false,
+    "host": "fc11020",
+    "slurm_job": "10117312",
+    "device": "NVIDIA H100 80GB HBM3 MIG 2g.20gb",
+    "torch": "2.14.1",
+    "transformers": "5.22.2",
+    "start_epoch": 4,
+    "fused_loss": false,
+    "triton_experts": false
+  }
+]
