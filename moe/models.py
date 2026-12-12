@@ -52,10 +52,16 @@ def build_model(cfg, pretrained=None):
     pretrained = cfg.pretrained if pretrained is None else pretrained
     if pretrained:
         model = load_model(cfg.model_name)
+        if cfg.reinit_mlp:
+            for block in model.transformer.h:
+                for module in block.mlp.modules():
+                    if isinstance(module, torch.nn.Linear):
+                        module.reset_parameters()  # PyTorch's default init, the same as a fresh Expert
     else:
         model = get_model_untrained(cfg.model_name, hidden_size=cfg.hidden_size, mlp_width=cfg.mlp_width)
     if cfg.num_experts_per_layer is not None:
-        model = replace_mlps(model, cfg.num_experts_per_layer, k=cfg.top_k, hidden_dim=cfg.expert_width)
+        model = replace_mlps(model, cfg.num_experts_per_layer, k=cfg.top_k, hidden_dim=cfg.expert_width,
+                             scale_by_top_k=cfg.scale_by_top_k)
     return model
 
 

@@ -65,11 +65,14 @@ class Mixture(nn.Module):
     Drop-in replacement for a GPT-Neo block's `.mlp`.
     """
 
-    def __init__(self, input_dim, output_dim, num_experts=4, k=2, hidden_dim=None):
+    def __init__(self, input_dim, output_dim, num_experts=4, k=2, hidden_dim=None, output_scale=1.0):
         super().__init__()
         hidden_dim = hidden_dim or 2 * input_dim
         self.num_experts = num_experts
         self.output_dim = output_dim
+        # Multiplies the layer's output. 1 (the default): the k chosen experts are averaged (weights sum to 1).
+        # top_k: they are summed at their router weights times k, as partitioned experts would be in the dense MLP.
+        self.output_scale = output_scale
         self.use_triton = False
         self.router = Router(input_dim, num_experts, k)
         self.experts = nn.ModuleList(
@@ -82,7 +85,7 @@ class Mixture(nn.Module):
         if fused:
             from moe.kernels.experts import routed_experts
 
-            return routed_experts(x, top_idx, top_weights, self.experts)
+            return routed_experts(x, top_idx, top_weights, self.experts) * self.output_scale
 
         # Flatten batch and time: every token is handled independently.
         flat_x = x.flatten(0, 1)                    # (N, C)
@@ -100,7 +103,7 @@ class Mixture(nn.Module):
             # .to(out.dtype): under bf16 autocast the expert returns bf16, but `out` is float32.
             out.index_add_(0, token_ids, (expert(flat_x[token_ids]) * weights).to(out.dtype))
 
-        return out.reshape(*x.shape[:-1], self.output_dim)
+        return out.reshape(*x.shape[:-1], self.output_dim) * self.output_scale
 
     def forward_dense(self, x):
         """Reference version: every expert runs on every token, unselected
@@ -109,10 +112,10 @@ class Mixture(nn.Module):
         logits, top_weights, top_idx = self.router(x)
         weights = torch.zeros_like(logits).scatter(-1, top_idx, top_weights)   # (B, T, E)
         expert_out = torch.stack([expert(x) for expert in self.experts], dim=2)  # (B, T, E, C)
-        return torch.einsum("bte,btec->btc", weights, expert_out)
+        return torch.einsum("bte,btec->btc", weights, expert_out) * self.output_scale
 
 
-def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
+def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None, scale_by_top_k=False):
     """Replace each GPT-Neo block's MLP with a Mixture, in place.
 
     experts_per_layer: one expert count per block, e.g. [4, 2, 4, 4, 8, 4, 4, 2].
@@ -122,6 +125,9 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
         with E experts gets experts of width dense_width / E and the experts together have the dense
         MLP's size. That width must divide evenly by E. An explicit hidden_dim gives every expert
         that width instead.
+    scale_by_top_k: multiply each layer's output by its k. The router's k weights sum to 1, so by default
+        the chosen experts are averaged; scaled, they are summed with weights that sum to k, and a layer
+        using all of its partitioned experts (k = E) works at the dense MLP's scale.
     """
     blocks = model.transformer.h
     assert len(experts_per_layer) == len(blocks), (
@@ -144,6 +150,8 @@ def replace_mlps(model, experts_per_layer, k=2, hidden_dim=None):
             k=layer_k,
             hidden_dim=hidden_dim if hidden_dim is not None else dense_width // num_experts,
         )
+        if scale_by_top_k:
+            block.mlp.output_scale = float(layer_k)
         if hidden_dim is None:
             # A partition must not add or lose weights. Biases are left out: each expert keeps its own
             # output bias, so E experts have (E - 1) more output biases than the dense MLP.

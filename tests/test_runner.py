@@ -412,6 +412,41 @@ class ExpertPartition(TinyRun):
             with self.assertRaisesRegex(AssertionError, "weights"):
                 replace_mlps(self.dense(), [4, 2], k=2)
 
+    def test_scale_by_top_k_multiplies_the_output_by_k(self):
+        plain = replace_mlps(self.dense(), [4, 2], k=[2, 1]).eval()
+        scaled = replace_mlps(self.dense(), [4, 2], k=[2, 1], scale_by_top_k=True).eval()
+        scaled.load_state_dict(plain.state_dict())
+        x = torch.randn(3, 5, plain.config.hidden_size)
+        for k, a, b in zip([2, 1], plain.transformer.h, scaled.transformer.h):
+            with torch.no_grad():
+                torch.testing.assert_close(b.mlp(x), a.mlp(x) * k)
+                torch.testing.assert_close(b.mlp.forward_dense(x), b.mlp(x))
+        cfg = self.config(scale_by_top_k=True)
+        self.assertIn("_sk", cfg.run_name())
+        self.assertEqual([block.mlp.output_scale for block in build_model(cfg).transformer.h], [2.0, 2.0])
+        with self.assertRaises(ValueError):
+            self.config(num_experts_per_layer=None, scale_by_top_k=True)
+
+    def test_reinit_mlp_keeps_everything_but_the_feed_forward(self):
+        def pretrained(_name):
+            torch.manual_seed(123)
+            return build_model(self.config(num_experts_per_layer=None, pretrained=False))
+
+        with mock.patch("moe.models.load_model", side_effect=pretrained):
+            original = build_model(self.config(num_experts_per_layer=None, pretrained=True)).state_dict()
+            cfg = self.config(num_experts_per_layer=None, pretrained=True, reinit_mlp=True)
+            reinit = build_model(cfg).state_dict()
+        self.assertIn("_rmlp", cfg.run_name())
+        for name, value in original.items():
+            same = torch.equal(value, reinit[name])
+            if ".mlp." in name and not name.endswith("bias"):
+                self.assertFalse(same, name)
+            elif ".mlp." not in name:
+                self.assertTrue(same, name)
+        for bad in (dict(pretrained=False), dict(pretrained=True, num_experts_per_layer=[4, 2])):
+            with self.assertRaises(ValueError, msg=bad):
+                self.config(**{"num_experts_per_layer": None, **bad, "reinit_mlp": True})
+
 
 class PerLayerTopK(TinyRun):
     EXPERTS, TOP_K = [4, 4], [3, 1]

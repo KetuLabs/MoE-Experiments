@@ -24,7 +24,8 @@ NAME_TAGS = (("batch_size", "bs"), ("epochs", "ep"), ("train_size", "n"), ("lr_s
              ("warmup_fraction", "wu"), ("weight_decay", "wd"), ("grad_clip", "clip"),
              ("load_balance_alpha", "lb"), ("router_z_alpha", "z"), ("train_full_model", "full"),
              ("freeze_backbone_epochs", "frz"), ("unfrozen_lr", "ulr"),
-             ("hidden_size", "d"), ("mlp_width", "mlp"), ("expert_width", "ew"))
+             ("hidden_size", "d"), ("mlp_width", "mlp"), ("expert_width", "ew"),
+             ("reinit_mlp", "rmlp"), ("scale_by_top_k", "sk"))
 
 
 @dataclass
@@ -72,6 +73,14 @@ class RunConfig:
     hidden_size: Optional[int] = None
     mlp_width: Optional[int] = None
     expert_width: Optional[int] = None
+
+    # Controls for the pretrained MoE runs, whose experts start from random weights.
+    #   reinit_mlp:     pretrained dense model only: re-initialize every feed-forward layer (as replace_mlps'
+    #                   fresh experts are), keeping the pretrained attention, embeddings and norms. The fair
+    #                   dense baseline for pretrained MoE runs.
+    #   scale_by_top_k: MoE only: multiply each MoE layer's output by its top_k (see model.replace_mlps).
+    reinit_mlp: bool = False
+    scale_by_top_k: bool = False
 
     # Router losses added to the LM loss, each scaled by its alpha (0 = off). Logged losses stay the
     # plain LM loss, so runs with different alphas compare directly.
@@ -168,6 +177,10 @@ class RunConfig:
                              "(set expert_width instead)")
         if self.expert_width is not None and self.num_experts_per_layer is None:
             raise ValueError("expert_width needs num_experts_per_layer (a dense model has no experts)")
+        if self.reinit_mlp and (not self.pretrained or self.num_experts_per_layer is not None):
+            raise ValueError("reinit_mlp is for a pretrained dense model (an MoE's experts always start fresh)")
+        if self.scale_by_top_k and self.num_experts_per_layer is None:
+            raise ValueError("scale_by_top_k needs num_experts_per_layer (a dense model has no experts)")
 
     def run_name(self):
         """`name` if given, otherwise built from the settings, e.g. dense_lr0.001_s0 or

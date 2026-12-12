@@ -1,0 +1,8 @@
+{
+  "pretrained": true,
+  "seed": 0,
+  "batch_size": 64,
+  "train_size": 320000,
+  "valid_size": null,
+  "log_every": 10
+}

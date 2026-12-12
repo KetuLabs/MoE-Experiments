@@ -83,6 +83,8 @@ def load_run(run_dir):
         "alpha": config["load_balance_alpha"],
         "seed": config["seed"],
         "variant": variant(config),
+        "pretrained": config.get("pretrained", False),
+        "hidden_size": config.get("hidden_size") or 64,
         "test_loss": test_loss,
         "steps": [int(r["step"]) for r in rows],
         "valid_loss": [float(r["valid_loss"]) for r in rows],
@@ -91,14 +93,19 @@ def load_run(run_dir):
     }
 
 
-def load_runs(runs_root="runs"):
-    """Every MoE run under runs_root that has a steps.csv, sorted by name (dense runs are skipped)."""
+def load_runs(runs_root="runs", pretrained=None):
+    """Every MoE run under runs_root that has a steps.csv, sorted by name (dense runs are skipped).
+
+    pretrained: True / False keeps only runs that started from the pretrained checkpoint / from scratch
+    (None = all). The pretrained sweeps and the from-scratch size study share runs/, and their numbers
+    don't compare.
+    """
     runs = []
     for name in sorted(os.listdir(runs_root)):
         run_dir = os.path.join(runs_root, name)
         if os.path.exists(os.path.join(run_dir, "steps.csv")):
             run = load_run(run_dir)
-            if run["experts"]:
+            if run["experts"] and (pretrained is None or run["pretrained"] == pretrained):
                 runs.append(run)
     return runs
 

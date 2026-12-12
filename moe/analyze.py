@@ -396,3 +396,85 @@ def ablation_table(model, tokenizer, docs, n=5, min_count=5):
     table = pd.DataFrame(rows).style.hide().format("{:+.2f}", subset=["loss_up_overall", "loss_up_its_tokens"])
     table = table.bar(subset=["loss_up_overall"], color="#f5baba", vmin=0)
     return table.set_properties(subset=["breaks"], **{"text-align": "left"})
+
+
+# ---------------------------------------------------------------------------- across runs
+
+def layer_numbers(routing, types):
+    """layer_summary's numbers as a plain DataFrame, one row per layer, plus:
+
+    evenness     how evenly the layer spreads its top-k choices over its experts on these documents
+                 (moe.dynamics.evenness: 1 = every expert equally often, 0 = always the same k experts)
+    type_fixes   the share of wrong "guess: nothing" answers that knowing the word type fixes:
+                 (guess from word type - guess nothing) / (1 - guess nothing). 0 = word type says nothing
+                 about the expert; 1 = it tells you the expert every time. Comparable across expert counts.
+    token_fixes  the same for knowing the token itself.
+    """
+    from moe.dynamics import evenness
+
+    train = routing["doc"] % 2 == 0
+    rows = []
+    for layer, num_experts in enumerate(routing["num_experts"]):
+        chosen = routing["experts"][:, layer]
+        chosen = chosen[:, chosen[0] >= 0] if (chosen[0] >= 0).any() else chosen
+        k = chosen.shape[1]
+        shares = np.bincount(chosen.ravel(), minlength=num_experts) / chosen.size
+        top = chosen[:, 0]
+        nothing = _accuracy(top, np.zeros_like(top), train)
+        by_type = _accuracy(top, types, train)
+        by_token = _accuracy(top, routing["token"], train)
+        rows.append(dict(layer=layer, experts=num_experts, top_k=k,
+                         evenness=evenness(list(shares), k) if k < num_experts else np.nan,
+                         busiest_share=expert_weights(routing, layer).mean(0).max(),
+                         guess_nothing=nothing, guess_type=by_type, guess_token=by_token,
+                         type_fixes=(by_type - nothing) / (1 - nothing) if nothing < 1 else np.nan,
+                         token_fixes=(by_token - nothing) / (1 - nothing) if nothing < 1 else np.nan))
+    return pd.DataFrame(rows)
+
+
+def randomize_routers(model, seed=0):
+    """A copy of the model whose routers are freshly initialized (experts and everything else kept).
+    The baseline for specialization: how much does a random projection of the token already sort by type?"""
+    import copy
+
+    import torch
+
+    model = copy.deepcopy(model)
+    torch.manual_seed(seed)
+    for block in model.transformer.h:
+        block.mlp.router.gate.reset_parameters()
+    return model
+
+
+def plot_evenness_vs_specialization(table, group="group", label="label", title=None):
+    """One dot per model: mean evenness over its layers (x) against the mean share of guessing errors
+    that the word type fixes (y). Colored by `group` (at most 4 groups + gray for a group named
+    'random routers'); each dot is labelled."""
+    from moe.dynamics import CATEGORICAL, MUTED, TEXT_2, _style
+
+    per_model = table.groupby([group, label], sort=False)[["evenness", "type_fixes"]].mean().reset_index()
+    groups = list(dict.fromkeys(per_model[group]))
+    palette = iter(CATEGORICAL)
+    colors = {g: MUTED if g == "random routers" else next(palette) for g in groups}
+    fig, ax = plt.subplots(figsize=(8.5, 5.2))
+    placed = {}  # one label per position: a run that is in two groups is labelled once, with both names
+    for g in groups:
+        part = per_model[per_model[group] == g]
+        ax.scatter(part.evenness, part.type_fixes, s=40, color=colors[g], label=g, zorder=3, linewidths=0)
+        if g != "random routers" and len(part) > 1:
+            ax.plot(part.evenness, part.type_fixes, color=colors[g], linewidth=0.8, alpha=0.5, zorder=2)
+        for i, row in enumerate(part.itertuples()):
+            key = (round(row.evenness, 4), round(row.type_fixes, 4))
+            if key in placed:
+                placed[key].set_text(placed[key].get_text() + " = " + getattr(row, label))
+                continue
+            placed[key] = ax.annotate(getattr(row, label), (row.evenness, row.type_fixes),
+                                      xytext=(5, 4 if i % 2 == 0 else -11), textcoords="offset points",
+                                      fontsize=7.5, color=colors[g])
+    ax.set_ylim(bottom=0)
+    ax.set_xlim(right=per_model.evenness.max() + 0.04)
+    _style(ax, title or "Evenness and specialization, one dot per run",
+           "evenness (1 = every expert used equally)", "share of guessing errors the word type fixes")
+    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper left")
+    fig.tight_layout()
+    return fig
