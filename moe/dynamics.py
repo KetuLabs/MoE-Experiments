@@ -248,6 +248,19 @@ def run_table(runs):
     return rows
 
 
+def setting_of(run_name):
+    """A run's name without its seed, so runs of the same setting (in one folder or across folders) match."""
+    import re
+
+    return re.sub(r"_s\d+$", "", run_name)
+
+
+def matched_settings(*per_runs):
+    """The settings (setting_of) that appear in every given run_table DataFrame."""
+    sets = [set(table.run.map(setting_of)) for table in per_runs]
+    return set.intersection(*sets)
+
+
 def _mean(values):
     """Mean ignoring NaN (NaN if nothing is left)."""
     kept = [v for v in values if v == v]
@@ -293,6 +306,54 @@ def ramp(n):
     return [BLUE_RAMP[round(i * (len(BLUE_RAMP) - 1) / (n - 1))] for i in range(n)]
 
 
+# The three models keep the colors of the architecture figures (figures/moe_vs_dense_models.svg): blue for
+# the full dense layer, orange for the MoE, green for the narrow dense layer. Checked with the dataviz palette
+# validator (all pairs, color-blind safe); every chart also names its lines directly.
+DENSE_FULL, MOE, DENSE_ACTIVE = "#3b6ea8", "#c2571a", "#2a9d6f"
+# Ordinal orange ramp (light -> dark) for ordered MoE settings such as width; passes the validator's --ordinal.
+ORANGE_RAMP = ["#f5a06b", "#ec8547", "#d96a2b", "#c2571a", "#a3460f", "#7a330a"]
+
+
+def _ordinal(n):
+    """n colors spread over the orange ramp (light -> dark), for ordered MoE settings."""
+    if n == 1:
+        return [ORANGE_RAMP[-1]]
+    return [ORANGE_RAMP[round(i * (len(ORANGE_RAMP) - 1) / (n - 1))] for i in range(n)]
+
+
+def _headline(fig, text, top=0.86, sub=None, tight=True):
+    """The figure's finding, as a sentence above its panels (the panel titles say what is plotted), with an
+    optional grey line under it on how to read the figure. tight=False leaves the panel layout to the caller
+    (for figures tight_layout can't handle, which call fig.subplots_adjust themselves)."""
+    if tight:
+        fig.tight_layout(rect=(0, 0, 1, top))
+    if sub is None:
+        fig.suptitle(text, x=0.01, y=top + (1 - top) * 0.6, ha="left", va="center", fontsize=12.5,
+                     fontweight="bold", color=TEXT)
+        return
+    fig.suptitle(text, x=0.01, y=top + (1 - top) * 0.75, ha="left", va="center", fontsize=12.5,
+                 fontweight="bold", color=TEXT)
+    fig.text(0.01, top + (1 - top) * 0.3, sub, ha="left", va="center", fontsize=9.5, color=TEXT_2)
+
+
+def _percent(axis):
+    import matplotlib.pyplot as plt
+    axis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
+
+
+def _name_ends(ax, ends, min_gap=None):
+    """Label lines at their own right ends (which may differ), nudging labels apart vertically."""
+    lo, hi = ax.get_ylim()
+    gap = min_gap if min_gap is not None else (hi - lo) * 0.05
+    placed = []
+    for x, y, text, color in sorted(ends, key=lambda e: e[1]):
+        if placed and y - placed[-1] < gap:
+            y = placed[-1] + gap
+        placed.append(y)
+        ax.annotate(text, (x, y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=8,
+                    color=TEXT_2, annotation_clip=False)
+
+
 def _style(ax, title=None, xlabel=None, ylabel=None):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -331,280 +392,542 @@ def _label_ends(ax, x, ys, labels, colors=None, min_gap=None):
                     va="center", fontsize=8, color=TEXT_2, annotation_clip=False)
 
 
-def plot_layer_curves(runs, title=None, tolerance=0.05, warmup_step=None):
-    """Two panels for one setting (averaged over its seeds): evenness and change per layer over training."""
-    import matplotlib.pyplot as plt
-
-    run = runs[0]
-    steps = run["steps"]
-    layers = [layer for layer in range(len(run["experts"])) if makes_choice(run, layer)]
-    colors = dict(zip(layers, ramp(len(layers))))
-    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 3.8))
-    evens, changes = [], []
-    for layer in layers:
-        curves = [layer_curves(r, layer) for r in runs]
-        even = mean_curve([c[0] for c in curves])
-        change = mean_curve([c[1] for c in curves])
-        evens.append(even)
-        changes.append(change)
-        left.plot(steps, even, color=colors[layer], linewidth=2)
-        right.plot(steps[1:], change[1:], color=colors[layer], linewidth=2)
-    seeds = f" (mean of {len(runs)} seeds)" if len(runs) > 1 else ""
-    _style(left, "Routing evenness by layer" + seeds, "training step", "evenness (1 = all experts used equally)")
-    _style(right, "Routing change between snapshots (colors as left)", "training step",
-           f"share of routing that moved (per {steps[1] - steps[0]} steps)")
-    right.set_yscale("log")
-    for ax in (left, right):
-        _thousands(ax)
-        if warmup_step:
-            ax.axvline(warmup_step, color=MUTED, linewidth=1)
-            ax.annotate("end of warmup", (warmup_step, 1), xycoords=("data", "axes fraction"),
-                        xytext=(4, -10), textcoords="offset points", fontsize=8, color=TEXT_2)
-    labels = [f"layer {layer}" for layer in layers]
-    _label_ends(left, steps, evens, labels)
-    left.set_xlim(steps[0], steps[-1] * 1.12)
-    if title:
-        fig.suptitle(title, x=0.01, ha="left", fontsize=12, color=TEXT)
-    fig.tight_layout()
-    return fig
+# Heatmaps. Magnitude: one blue hue, pale -> dark (the AnalyzeExperts lift colors). Change: blue = lower
+# (better for a loss), warm grey = no change, red = higher; the poles keep their meaning in every notebook.
+BLUES = ["#f7f7f5", "#9ec5f4", "#2a78d6", "#0d366b"]
+DIVERGING = ["#2a78d6", "#f0efec", "#e34948"]
 
 
-def plot_settle_by_layer(groups, tolerance=0.05):
-    """Settle step per layer: one line per group (label -> runs), seeds as dots, mean as the line."""
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(7, 3.8))
-    colors = CATEGORICAL if len(groups) > 1 else [BLUE_RAMP[-2]]
-    for (label, runs), color in zip(groups.items(), colors):
-        layers = range(len(runs[0]["experts"]))
-        per_seed = [[settle_step(r, layer, tolerance) for layer in layers] for r in runs]
-        for values in per_seed:
-            ax.scatter(list(layers), values, s=22, color=color, alpha=0.45, linewidths=0)
-        ax.plot(list(layers), mean_curve(per_seed), color=color, linewidth=2, marker="o", markersize=5,
-                label=f"{label} ({len(runs)} seed{'s' if len(runs) > 1 else ''})")
-    _style(ax, f"Step after which each layer's routing stays within {tolerance:.0%} of its final split",
-           "layer (0 = closest to the input)", "settle step")
-    ax.set_xticks(list(range(len(next(iter(groups.values()))[0]["experts"]))))
-    _thousands(ax, "y")
-    if len(groups) > 1:
-        ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2)
-    fig.tight_layout()
-    return fig
-
-
-def plot_evenness_map(runs, title, value="evenness_end", tolerance=0.05):
-    """Heatmap: one row per run, one column per layer, colored by final evenness (or settle step).
-
-    Each cell is labelled with the layer's expert count and top_k. Layers that make no choice are gray.
-    """
-    import matplotlib.pyplot as plt
+def _cmap(colors, name):
     from matplotlib.colors import LinearSegmentedColormap
+    return LinearSegmentedColormap.from_list(name, colors)
 
-    rows = [layer_table(run, tolerance) for run in runs]
-    L = max(len(r) for r in rows)
-    values = [[row[layer][value] if layer < len(row) else NAN for layer in range(L)] for row in rows]
-    finite = [v for line in values for v in line if v == v]
-    # Sequential blue: darker = more uneven routing (low evenness) or later settling.
-    cmap = LinearSegmentedColormap.from_list("blue", ["#eaf3fe", "#9dc8f7", "#338ced", "#1757ac", "#0e3d7e"])
-    if value == "evenness_end":
-        cmap = cmap.reversed()
-    cmap.set_bad("#f2f2f2")
-    fig, ax = plt.subplots(figsize=(9, 0.42 * len(runs) + 1.6))
-    image = ax.imshow([[v if v == v else NAN for v in line] for line in values], aspect="auto", cmap=cmap,
-                      vmin=min(finite), vmax=max(finite))
-    for i, row in enumerate(rows):
-        for layer, cell in enumerate(row):
-            note = f"{cell['experts']}e k{cell['top_k']}"
-            if not cell["makes_choice"]:
-                note += "\nno choice"
-            elif cell["frozen_router"]:
-                note += "\nfrozen"
-            v = values[i][layer]
-            dark = v == v and (v - min(finite)) / ((max(finite) - min(finite)) or 1) > 0.55
-            if value == "evenness_end":
-                dark = v == v and (max(finite) - v) / ((max(finite) - min(finite)) or 1) > 0.55
-            ax.text(layer, i, note, ha="center", va="center", fontsize=7,
-                    color="#ffffff" if dark else TEXT)
-    ax.set_yticks(range(len(runs)))
-    ax.set_yticklabels([shape_label(r) + (f"  α={r['alpha']:g}" if r["alpha"] else "")
-                        + (f"  ({r['variant']})" if r["variant"] != "standard" else "") for r in runs],
-                       fontsize=8, color=TEXT_2)
-    ax.set_xticks(range(L))
-    ax.set_xticklabels([f"layer {i}" for i in range(L)], fontsize=8, color=TEXT_2)
-    ax.tick_params(length=0)
-    for side in ax.spines.values():
-        side.set_visible(False)
-    ax.set_title(title, loc="left", fontsize=11, color=TEXT)
-    bar = fig.colorbar(image, ax=ax, fraction=0.03, pad=0.02)
+
+def heatmap(ax, values, fmt="{:.2f}", vmin=None, vmax=None, center=None, rows=None, columns=None,
+            title=None, xlabel=None, ylabel=None, fontsize=8, reverse=False, flip=False):
+    """An annotated heatmap of a 2-D array or DataFrame, every cell labelled with its value.
+
+    Sequential blue (pale = low) unless `center` is given, then diverging around it (blue below, red above).
+    reverse=True darkens low values instead (e.g. a loss, where low is good); flip=True swaps the diverging poles
+    (red below, blue above, e.g. for an accuracy). NaN cells stay blank with a dash.
+    rows / columns: tick labels (default: the DataFrame's index / columns). Returns the image, for a colorbar.
+    """
+    import numpy as np
+
+    data = np.asarray(values, dtype=float)
+    rows = list(values.index) if rows is None and hasattr(values, "index") else rows
+    columns = list(values.columns) if columns is None and hasattr(values, "columns") else columns
+    finite = data[np.isfinite(data)]
+    if center is None:
+        lo = finite.min() if vmin is None else vmin
+        hi = finite.max() if vmax is None else vmax
+        cmap = _cmap(BLUES[::-1] if reverse else BLUES, "blues")
+    else:
+        reach = np.abs(finite - center).max() if vmax is None else vmax - center
+        lo, hi = center - reach, center + reach
+        cmap = _cmap(DIVERGING[::-1] if flip else DIVERGING, "change")
+    cmap.set_bad("#fbfbfa")
+    image = ax.imshow(np.ma.masked_invalid(data), cmap=cmap, vmin=lo, vmax=hi, aspect="auto",
+                      interpolation="nearest")
+    span = (hi - lo) or 1
+    for (r, c), value in np.ndenumerate(data):
+        if not np.isfinite(value):
+            ax.text(c, r, "–", ha="center", va="center", fontsize=fontsize, color="#bbbbbb")
+            continue
+        level = (value - lo) / span
+        dark = (level < 0.25 if reverse else level > 0.62) if center is None else abs(level - 0.5) > 0.36
+        ax.text(c, r, fmt(value) if callable(fmt) else fmt.format(value), ha="center", va="center", fontsize=fontsize,
+                color="white" if dark else TEXT)
+    ax.set_xticks(range(data.shape[1]), columns if columns is not None else range(data.shape[1]))
+    ax.set_yticks(range(data.shape[0]), rows if rows is not None else range(data.shape[0]))
+    ax.set_xticks(np.arange(data.shape[1] + 1) - 0.5, minor=True)
+    ax.set_yticks(np.arange(data.shape[0] + 1) - 0.5, minor=True)
+    ax.grid(which="minor", color="white", linewidth=2)
+    ax.grid(which="major", visible=False)
+    ax.tick_params(which="both", length=0, colors=TEXT_2, labelsize=8.5)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    if title:
+        ax.set_title(title, loc="left", fontsize=11, color=TEXT)
+    if xlabel:
+        ax.set_xlabel(xlabel, fontsize=9, color=TEXT_2)
+    if ylabel:
+        ax.set_ylabel(ylabel, fontsize=9, color=TEXT_2)
+    return image
+
+
+def _colorbar(fig, image, ax, label, fmt=None, pad=0.02):
+    bar = fig.colorbar(image, ax=ax, shrink=0.8, pad=pad, aspect=25)
     bar.outline.set_visible(False)
     bar.ax.tick_params(labelsize=8, colors=TEXT_2, length=0)
-    bar.set_label("final evenness (1 = even)" if value == "evenness_end" else value.replace("_", " "),
-                  fontsize=8, color=TEXT_2)
-    fig.tight_layout()
-    return fig
+    bar.set_label(label, fontsize=8.5, color=TEXT_2)
+    if fmt == "percent":
+        _percent(bar.ax.yaxis)
+    return bar
 
 
-def plot_groups_over_time(groups, layers=None, title=None, warmup_step=None, measure="evenness",
-                          categorical=False):
-    """One line per group over training (seeds averaged): mean evenness over `layers` (default every layer
-    that makes a choice), or measure="valid_loss".
+# ---------------------------------------------------------------------------------------------------
+# Figures for ExpertDynamics.ipynb: each states its finding in its headline.
 
-    groups: label -> list of runs. Ordered groups (e.g. alpha low -> high) get the ordinal blue ramp (at
-    most 8); categorical=True gives unordered groups the categorical colors instead (at most 4).
-    """
-    import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(7.5, 3.8))
-    colors = CATEGORICAL[:len(groups)] if categorical else ramp(len(groups))
-    curves, labels = [], []
-    for (label, runs), color in zip(groups.items(), colors):
-        if measure == "valid_loss":
-            steps = runs[0]["steps"][1:]                   # step 0 (untrained) would flatten the plot
-            curve = mean_curve([r["valid_loss"][1:] for r in runs])
-        else:
-            steps = runs[0]["steps"]
-            chosen = layers if layers is not None else range(len(runs[0]["experts"]))
-            curve = mean_curve([mean_curve([layer_curves(r, layer)[0] for layer in chosen]) for r in runs])
-        ax.plot(steps, curve, color=color, linewidth=2)
-        curves.append(curve)
-        labels.append(label)
-    which = "all layers" if layers is None else "layers " + ", ".join(map(str, layers))
-    if measure == "valid_loss":
-        _style(ax, title or "Validation loss over training", "training step", "validation loss")
-    else:
-        _style(ax, title or f"Routing evenness over training ({which})", "training step",
-               "mean evenness (1 = even)")
+def _group_curve(runs, layers):
+    """Mean evenness over training across `layers` (those that make a choice) and across runs."""
+    curves = [layer_curves(run, layer)[0] for run in runs for layer in layers if makes_choice(run, layer)]
+    return mean_curve(curves)
+
+
+def _steps_axis(ax):
     _thousands(ax)
-    if warmup_step:
-        ax.axvline(warmup_step, color=MUTED, linewidth=1)
-    ax.set_xlim(steps[0] if measure == "valid_loss" else 0, steps[-1] * 1.3)
-    ax.set_xticks([t for t in ax.get_xticks() if 0 <= t <= steps[-1]])   # no ticks in the label margin
-    _label_ends(ax, steps, curves, labels)
-    fig.tight_layout()
+    ax.set_xlim(left=0)
+
+
+def plot_lifecycle(baseline, table, warmup_step, settle_by=6000):
+    """Three panels. Left: the baseline's evenness over training, early (0-4) and late (5-7) layers, with the
+    three phases shaded. Middle: the share of all layers (every run) whose routing has settled, by step.
+    Right: the baseline's validation loss, which keeps falling after the routing has settled."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    steps = baseline[0]["steps"]
+    fig, (left, middle, right) = plt.subplots(1, 3, figsize=(14.5, 4), gridspec_kw={"width_ratios": [1.8, 1, 1]})
+    early, late = _group_curve(baseline, range(5)), _group_curve(baseline, range(5, 8))
+    lowest = int(np.nanargmin(late))
+    recovered = settle_by
+    for ax in (left, right):
+        ax.axvspan(0, steps[lowest], color=GRID, alpha=0.9, linewidth=0, zorder=0)
+        ax.axvspan(steps[lowest], recovered, color=GRID, alpha=0.4, linewidth=0, zorder=0)
+    left.plot(steps, early, color=ORANGE_RAMP[0], linewidth=2, zorder=3)
+    left.plot(steps, late, color=ORANGE_RAMP[-1], linewidth=2, zorder=3)
+    left.set_ylim(0, 1.1)
+    for x, text in ((steps[lowest] / 2, "collapse"), ((steps[lowest] + recovered) / 2, "recovery"),
+                    ((recovered + steps[-1]) / 2, "locked in")):
+        left.annotate(text, (x, 1.02), ha="center", va="bottom", fontsize=7.5, color=TEXT_2, style="italic")
+    _steps_axis(left)
+    left.set_xlim(0, steps[-1] * 1.18)
+    _style(left, "Evenness, 8 experts, k = 2, no balancing", "training step",
+           "evenness (1 = every expert equally used)")
+    _label_ends(left, steps, [early, late], ["layers 0-4", "layers 5-7"], min_gap=0.06)
+
+    kept = table[table.makes_choice]
+    grid = np.arange(0, steps[-1] + 1, steps[1] - steps[0])
+    settled = [(kept.settle_step <= s).mean() for s in grid]
+    middle.plot(grid, settled, color=MOE, linewidth=2, zorder=3)
+    share = (kept.settle_step <= settle_by).mean()
+    middle.scatter([settle_by], [share], s=40, color=MOE, zorder=4)
+    middle.annotate(f"{share:.0%} by step {settle_by:,}", (settle_by, share), xytext=(8, -14),
+                    textcoords="offset points", fontsize=8.5, color=TEXT, fontweight="bold")
+    middle.set_ylim(0, 1.05)
+    _percent(middle.yaxis)
+    _steps_axis(middle)
+    _style(middle, f"Layers settled (all {len(kept)} layers)", "training step",
+           "share of layers")
+
+    loss = mean_curve([run["valid_loss"] for run in baseline])
+    right.plot(steps[1:], loss[1:], color=TEXT_2, linewidth=2, zorder=3)
+    _steps_axis(right)
+    _style(right, "Validation loss, same runs as left", "training step", "validation loss")
+    _headline(fig, "Routing collapses during warmup, partly recovers, and locks in early while the loss keeps falling",
+              sub="Shaded: the collapse (to the late layers' lowest point) and the recovery (until most layers "
+                  f"have settled). Warmup ends at step {warmup_step:,.0f}.", top=0.83)
     return fig
 
 
-def plot_layers_by_seed(groups, value="evenness_end", columns=4):
-    """Small multiples, one panel per group (label -> runs): a layer-by-layer value (default final evenness),
-    one line per seed, so you can see whether a pattern repeats across seeds. Same y-axis in every panel."""
+def plot_depth(table):
+    """Final evenness by layer position, one line per expert count in the layer (k = 2 layers only)."""
     import matplotlib.pyplot as plt
 
-    rows_needed = math.ceil(len(groups) / columns)
-    fig, axes = plt.subplots(rows_needed, columns, figsize=(3 * columns, 2.5 * rows_needed + 0.4),
-                             sharex=True, sharey=True, squeeze=False)
-    seeds = sorted({r["seed"] for runs in groups.values() for r in runs})
-    color = dict(zip(seeds, CATEGORICAL))
-    for ax, (label, runs) in zip(axes.flat, groups.items()):
-        for run in sorted(runs, key=lambda r: r["seed"]):
-            table = layer_table(run)
-            ax.plot([row["layer"] for row in table],
-                    [row[value] if row["makes_choice"] and not row["frozen_router"] else NAN for row in table],
-                    color=color[run["seed"]], linewidth=1.6, marker="o", markersize=3.5, label=f"seed {run['seed']}")
-        _style(ax, label)
-        ax.title.set_fontsize(9)
-        ax.set_xticks(range(len(runs[0]["experts"])))
-    for ax in axes.flat[len(groups):]:
-        ax.set_visible(False)
-    for ax in axes[-1]:
-        ax.set_xlabel("layer", fontsize=9, color=TEXT_2)
-    for ax in axes[:, 0]:
-        ax.set_ylabel("final evenness" if value == "evenness_end" else value.replace("_", " "),
-                      fontsize=9, color=TEXT_2)
-    handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper right", ncol=len(seeds), frameon=False, fontsize=8,
-               labelcolor=TEXT_2)
-    fig.suptitle("Gaps in a line: that layer makes no choice", x=0.01, ha="left", fontsize=9, color=TEXT_2)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    k2 = table[table.makes_choice & (table.top_k == 2)]
+    means = k2.pivot_table(index="experts", columns="layer", values="evenness_end", aggfunc="mean")
+    fig, ax = plt.subplots(figsize=(10.5, 3.9))
+    colors = _ordinal(len(means))
+    ends = []
+    for (count, row), color in zip(means.iterrows(), colors):
+        ax.plot(row.index, row.values, color=color, linewidth=2, marker="o", markersize=5, zorder=3)
+        ends.append((row.index[-1], row.values[-1], f"{count} experts", color))
+    ax.set_xticks(range(8), [f"layer {i}" for i in range(8)])
+    ax.set_xlim(-0.3, 7.9)
+    ax.set_ylim(0, 1.05)
+    _style(ax, None, "layer (0 = nearest the input)", "final evenness (1 = every expert equally used)")
+    _name_ends(ax, ends, min_gap=0.06)
+    _headline(fig, "Deeper layers route less evenly, and 8-expert layers less evenly than 4-expert ones",
+              sub="k = 2 layers from the uniform and mixed 4/8 layouts, no balancing; each point averages every "
+                  "layer of that size at that depth.", top=0.83)
     return fig
 
 
-def plot_test_loss(rows, reference=None, title="Test loss by shape"):
-    """Dot plot. rows: label -> {series label -> runs}; each run is a dot, each series' mean a short bar.
-    Series are colored in the categorical order (at most 4). reference: {label: loss} drawn as gray lines.
-    Rows are drawn top to bottom in the order given."""
+def plot_topk_evenness(table):
+    """Final evenness against k, one line per expert count (uniform layouts, no balancing)."""
     import matplotlib.pyplot as plt
 
-    series = list(dict.fromkeys(name for row in rows.values() for name in row))
-    color = dict(zip(series, CATEGORICAL))
-    fig, ax = plt.subplots(figsize=(8, 0.42 * len(rows) + 1.5))
-    offset = {name: (i - (len(series) - 1) / 2) * 0.22 for i, name in enumerate(series)}
-    for y, (label, row) in enumerate(rows.items()):
-        for name, runs in row.items():
-            losses = [r["test_loss"] for r in runs]
-            yy = y + offset[name]
-            ax.scatter(losses, [yy] * len(losses), s=26, color=color[name], alpha=0.8, linewidths=0, zorder=3)
-            if len(losses) > 1:
-                mean = sum(losses) / len(losses)
-                ax.plot([mean, mean], [yy - 0.09, yy + 0.09], color=color[name], linewidth=2.5, zorder=4)
-    for label, value in (reference or {}).items():
-        ax.axvline(value, color=MUTED, linewidth=1, zorder=1)
-        ax.annotate(label, (value, 1), xycoords=("data", "axes fraction"), xytext=(4, -10),
-                    textcoords="offset points", fontsize=8, color=TEXT_2)
-    ax.set_yticks(range(len(rows)))
-    ax.set_yticklabels(list(rows), fontsize=8, color=TEXT_2)
-    ax.invert_yaxis()
-    _style(ax, title, "test loss (lower is better)")
-    ax.grid(False, axis="y")
-    for name in series:
-        ax.scatter([], [], s=26, color=color[name], label=name)
-    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="lower right")
-    fig.tight_layout()
+    means = table[table.makes_choice].groupby(["experts", "top_k"]).evenness_end.mean()
+    counts = sorted(means.index.get_level_values(0).unique())
+    fig, ax = plt.subplots(figsize=(9.5, 3.9))
+    ends = []
+    for count, color in zip(counts, _ordinal(len(counts))):
+        row = means[count]
+        ax.plot(row.index, row.values, color=color, linewidth=2, marker="o", markersize=5, zorder=3)
+        ends.append((row.index[-1], row.values[-1], f"E = {count}", color))
+    ax.set_ylim(0.5, 1.02)
+    ax.set_xlim(1.5, means.index.get_level_values(1).max() + 1.8)
+    _style(ax, None, "experts each token uses (k)", "final evenness (mean over layers)")
+    _name_ends(ax, ends, min_gap=0.03)
+    _headline(fig, "Using more experts per token spreads the routing; having more experts concentrates it",
+              sub="Uniform layouts without balancing; a layer that uses every expert (k = E) makes no choice and "
+                  "is left out.", top=0.83)
     return fig
 
 
-def plot_change_and_loss(runs, warmup_step=None):
-    """Validation loss and mean routing change over training, as two stacked panels on one step axis."""
+def plot_balancing_over_time(groups, layers=range(5, 8)):
+    """Evenness of the late layers over training, one line per balancing strength."""
     import matplotlib.pyplot as plt
 
-    steps = runs[0]["steps"]
-    layers = [layer for layer in range(len(runs[0]["experts"])) if makes_choice(runs[0], layer)]
-    loss = mean_curve([r["valid_loss"] for r in runs])
-    change = mean_curve([mean_curve([layer_curves(r, layer)[1] for layer in layers]) for r in runs])
-    fig, (top, bottom) = plt.subplots(2, 1, figsize=(7.5, 5), sharex=True)
-    top.plot(steps[1:], loss[1:], color=BLUE_RAMP[-2], linewidth=2)
-    bottom.plot(steps[1:], change[1:], color=BLUE_RAMP[-2], linewidth=2)
-    bottom.set_yscale("log")
-    _style(top, "Validation loss", None, "loss")
-    _style(bottom, "Mean routing change between snapshots (all layers)", "training step", "share moved")
-    _thousands(bottom)
-    for ax in (top, bottom):
-        if warmup_step:
-            ax.axvline(warmup_step, color=MUTED, linewidth=1)
-    top.annotate(f"step 0 left out (loss {loss[0]:.1f} before training)", (1, 1), xycoords="axes fraction",
-                 ha="right", va="bottom", fontsize=8, color=TEXT_2)
-    fig.tight_layout()
+    fig, ax = plt.subplots(figsize=(10, 4))
+    names = list(groups)
+    colors = _ordinal(len(names))
+    curves, steps = [], None
+    for name, color in zip(names, colors):
+        steps = groups[name][0]["steps"]
+        curve = _group_curve(groups[name], layers)
+        ax.plot(steps, curve, color=color, linewidth=2, zorder=3)
+        curves.append(curve)
+    ax.set_ylim(0, 1.05)
+    _steps_axis(ax)
+    ax.set_xlim(0, steps[-1] * 1.15)
+    _style(ax, None, "training step", "evenness of layers 5-7")
+    _label_ends(ax, steps, curves, names, min_gap=0.055)
+    _headline(fig, "From α = 0.01 balancing lets the late layers recover; from α = 0.1 they never collapse",
+              sub="8 experts, k = 2, mean of layers 5-7 and of every seed at each strength.", top=0.83)
     return fig
 
 
-def plot_position_profile(runs, tolerance=0.05):
-    """Three panels across every run: per layer position, how much routing moved in the first snapshot
-    interval, the settle step and the final evenness. Dots = one run's layer; line = mean over runs.
+def plot_dead(dead):
+    """Left: when experts die (step after which they stay dead). Right: which layers they are in, for runs with
+    up to 16 experts per layer, without and with balancing."""
+    import matplotlib.pyplot as plt
+    import numpy as np
 
-    Layers that make no choice and frozen routers are left out.
-    """
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 3.9))
+    bins = np.arange(0, dead.died_at.max() + 1001, 1000)
+    left.hist(dead.died_at, bins=bins, color=MOE, rwidth=0.85, zorder=3)
+    early = (dead.died_at <= 1000).mean()
+    left.annotate(f"{early:.0%} are dead by step 1,000", (1000, left.get_ylim()[1] * 0.92), xytext=(10, 0),
+                  textcoords="offset points", fontsize=8.5, color=TEXT, fontweight="bold", va="top")
+    _thousands(left)
+    _style(left, f"When they die ({len(dead)} dead experts)", "training step after which the expert stays dead",
+           "dead experts")
+    left.grid(False, axis="x")
+    small = dead[dead.experts <= 16]
+    layers = range(8)
+    bottom = np.zeros(8)
+    for balanced, color, label in ((False, MOE, "no balancing"), (True, MUTED, "with balancing")):
+        counts = small[(small.alpha > 0) == balanced].groupby("layer").size().reindex(layers, fill_value=0)
+        right.bar(layers, counts, bottom=bottom, color=color, width=0.7, label=label, zorder=3)
+        bottom += counts.values
+    right.set_xticks(layers, [str(i) for i in layers])
+    right.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper left")
+    big = (dead.experts > 16).sum()
+    right.set_ylim(0, bottom.max() * 1.15)
+    _style(right, "Which layer (runs with up to 16 experts per layer)", "layer (0 = nearest the input)",
+           "dead experts")
+    right.grid(False, axis="x")
+    _headline(fig, "Experts die early in training, and almost only without balancing",
+              sub="Dead: under a tenth of an even share of its layer's tokens until the end of training. "
+                  f"The {big} dead experts of the 32-expert runs are spread over every layer.", top=0.83)
+    return fig
+
+
+def plot_full_vs_partitioned(full, partitioned, full_table, part_table):
+    """Left: late-layer evenness over training for the 8 x k2 baseline with full-width and partitioned experts.
+    Right: final evenness by layer for every k = 2 layer without balancing in each set of runs."""
     import matplotlib.pyplot as plt
 
-    rows = [row for row in summary_table(runs, tolerance) if row["makes_choice"] and not row["frozen_router"]]
-    L = max(row["layer"] for row in rows) + 1
-    interval = runs[0]["steps"][1] - runs[0]["steps"][0]
-    panels = (("first_change", f"Routing moved in the first {interval} steps", "share of routing moved"),
-              ("settle_step", f"Settle step (within {tolerance:.0%} of final)", "step"),
-              ("evenness_end", "Final evenness", "evenness (1 = even)"))
-    fig, axes = plt.subplots(1, 3, figsize=(12, 3.6))
-    for ax, (key, title, ylabel) in zip(axes, panels):
-        means = []
-        for layer in range(L):
-            values = [row[key] for row in rows if row["layer"] == layer and row[key] == row[key]]
-            # Spread the dots a little sideways so overlapping runs stay visible.
-            offsets = [(i - (len(values) - 1) / 2) * min(0.5 / max(len(values), 1), 0.03) for i in range(len(values))]
-            ax.scatter([layer + o for o in offsets], values, s=10, color=BLUE_RAMP[1], alpha=0.5, linewidths=0)
-            means.append(sum(values) / len(values) if values else NAN)
-        ax.plot(range(L), means, color=BLUE_RAMP[-1], linewidth=2, marker="o", markersize=5)
-        _style(ax, title, "layer (0 = closest to the input)", ylabel)
-        ax.set_xticks(range(L))
-        if key == "settle_step":
+    fig, (left, right) = plt.subplots(1, 2, figsize=(12, 3.9))
+    labels = ("full-width experts", "partitioned experts")
+    colors = (TEXT_2, MOE)
+    curves = []
+    for runs, color in zip((full, partitioned), colors):
+        curve = _group_curve(runs, range(5, 8))
+        left.plot(runs[0]["steps"], curve, color=color, linewidth=2, zorder=3)
+        curves.append(curve)
+    steps = partitioned[0]["steps"]
+    left.set_ylim(0, 1.05)
+    _steps_axis(left)
+    left.set_xlim(0, steps[-1] * 1.3)
+    left.set_xticks([0, 5000, 10000, 15000, 20000, 25000])
+    _style(left, "Evenness of layers 5-7 (8 experts, k = 2, no balancing)", "training step", "evenness")
+    _label_ends(left, steps, curves, labels, min_gap=0.06)
+    ends = []
+    for t, color, label in zip((full_table, part_table), colors, labels):
+        kept = t[t.makes_choice & ~t.frozen_router & (t.top_k == 2) & (t.alpha == 0)]
+        means = kept.groupby("layer").evenness_end.mean()
+        right.plot(means.index, means.values, color=color, linewidth=2, marker="o", markersize=5, zorder=3)
+        ends.append((means.index[-1], means.values[-1], label, color))
+    right.set_xticks(range(8))
+    right.set_xlim(-0.3, 9.3)
+    right.set_ylim(0, 1.05)
+    _style(right, "Final evenness by layer (every k = 2 layer, no balancing)", "layer (0 = nearest the input)")
+    _name_ends(right, ends, min_gap=0.06)
+    _headline(fig, "Partitioned experts go through the same phases as full-width ones but route less evenly",
+              sub="Full-width: every expert as wide as the whole feed-forward (runs_v2_full_width_experts). "
+                  "Partitioned: the experts split it.", top=0.83)
+    return fig
+
+
+# ---------------------------------------------------------------------------------------------------
+# A closer look (ExpertDynamics.ipynb): heatmaps and the numbers behind the figures above.
+
+
+def plot_share_maps(settings, layers=(0, 3, 5, 7), vmax=3):
+    """Every expert's share over training, as heatmaps: one row of panels per layer, one column per setting.
+
+    settings: {label: run}. In each panel a row is an expert (busiest at the end on top), a column a snapshot;
+    the color is share x E, so 1 = an even share and 0 = unused (k = 2 caps it at E / 2)."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    names = list(settings)
+    fig, axes = plt.subplots(len(layers), len(names), figsize=(5.6 * len(names), 1.25 * len(layers) + 1.6),
+                             squeeze=False, sharex=True)
+    for col, name in enumerate(names):
+        run = settings[name]
+        steps = run["steps"]
+        for row, layer in enumerate(layers):
+            ax = axes[row, col]
+            count = run["experts"][layer]
+            data = np.array([snapshot[layer] for snapshot in run["shares"]]).T * count  # (E, T)
+            data = data[np.argsort(-data[:, -1])]
+            image = ax.imshow(data, cmap=_cmap(BLUES, "blues"), vmin=0, vmax=vmax, aspect="auto",
+                              interpolation="nearest", extent=(steps[0], steps[-1], count - 0.5, -0.5))
+            ax.set_yticks([0, count - 1], ["busiest", "least used"])
+            ax.tick_params(length=0, labelsize=8, colors=TEXT_2)
+            for spine in ax.spines.values():
+                spine.set_visible(False)
+            dead = int((data[:, -1] < DEAD_SHARE).sum())
+            note = f"   {dead} dead" if dead else ""
+            ax.set_title(f"layer {layer}: evenness {layer_curves(run, layer)[0][-1]:.2f} at the end{note}",
+                         loc="left", fontsize=9, color=TEXT_2)
+            if row == 0:
+                ax.annotate(name, (0, 1), xycoords="axes fraction", xytext=(0, 22), textcoords="offset points",
+                            fontsize=11, color=TEXT, fontweight="bold")
+        _thousands(axes[-1, col])
+        axes[-1, col].set_xlabel("training step", fontsize=9, color=TEXT_2)
+    _headline(fig, "Without balancing, a few experts take over the deeper layers within 500 steps and keep them; "
+                   "with α = 0.01 the shares even out again",
+              sub="Each panel: one layer's experts (rows, busiest at the end on top) over training. Color: share × E, "
+                  "so 1 is an even share and white is unused. 8 experts, k = 2, seed 0.", top=0.88)
+    _colorbar(fig, image, axes, "share × E (1 = even share)")
+    return fig
+
+
+def plot_layer_profile(table):
+    """Three bar panels by layer, over every run's layers that make a choice: how much routing moved in the
+    first 500 steps, the median settle step, and the mean final evenness."""
+    import matplotlib.pyplot as plt
+
+    kept = table[table.makes_choice & ~table.frozen_router]
+    by_layer = kept.groupby("layer").agg(first_change=("first_change", "mean"), settle=("settle_step", "median"),
+                                         evenness=("evenness_end", "mean"))
+    layers = list(by_layer.index)
+    colors = _ordinal(len(layers))
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
+    panels = (("first_change", "Routing that moved in the first 500 steps", "{:.0%}"),
+              ("settle", "Median step at which routing settles", "{:,.0f}"),
+              ("evenness", "Mean final evenness", "{:.2f}"))
+    for ax, (column, title, fmt) in zip(axes, panels):
+        values = by_layer[column]
+        ax.bar(layers, values, color=colors, width=0.7, zorder=3)
+        for x, v in zip(layers, values):
+            ax.annotate(fmt.format(v), (x, v), xytext=(0, 3), textcoords="offset points", ha="center",
+                        fontsize=7.5, color=TEXT_2)
+        ax.set_xticks(layers)
+        ax.set_ylim(0, values.max() * 1.18)
+        _style(ax, title, "layer (0 = nearest the input)")
+        ax.grid(False, axis="x")
+        if column == "first_change":
+            _percent(ax.yaxis)
+        if column == "settle":
             _thousands(ax, "y")
-    fig.suptitle(f"Every MoE run ({len(runs)}): dots are single runs, the line is the mean",
-                 x=0.01, ha="left", fontsize=10, color=TEXT_2)
-    fig.tight_layout()
+    _headline(fig, "Deeper layers move more at the start, take longer to settle and end less even",
+              sub=f"Every layer that makes a choice, in all {kept.run.nunique()} runs ({len(kept)} layers).", top=0.8)
+    return fig
+
+
+def plot_evenness_by_layout(table, order):
+    """Final evenness of every layer of every 4/8 layout (k = 2): rows are layouts, columns layers, without
+    balancing (left) and with α = 0.01 (right). Cells of 8-expert layers are outlined. Mean over seeds."""
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    k2 = table[table.makes_choice & (table.top_k == 2) & table.alpha.isin([0, 0.01])].copy()
+    k2["shape"] = k2.run.str.extract(r"moe_([\d-]+)_k")[0]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 0.42 * len(order) + 2.2), sharey=True)
+    for ax, alpha in zip(axes, (0, 0.01)):
+        part = k2[k2.alpha == alpha]
+        grid = part.pivot_table(index="shape", columns="layer", values="evenness_end").reindex(order)
+        seeds = part.groupby("shape").seed.nunique().reindex(order)
+        image = heatmap(ax, grid, vmin=0.3, vmax=1, columns=[f"L{i}" for i in grid.columns],
+                        title="No balancing" if alpha == 0 else "Balancing, α = 0.01",
+                        xlabel="layer")
+        for r, shape in enumerate(order):
+            for c, count in enumerate(shape.split("-")):
+                if count == "8":
+                    ax.add_patch(Rectangle((c - 0.47, r - 0.45), 0.94, 0.9, fill=False, edgecolor=TEXT,
+                                           linewidth=1.3))
+        if alpha == 0:
+            ax.set_yticks(range(len(order)), order, fontsize=8)
+        for r, n in enumerate(seeds):
+            if n == n:
+                ax.annotate(f"{n:.0f} seed{'s' if n > 1 else ''}", (len(grid.columns) - 0.5, r), xytext=(4, 0),
+                            textcoords="offset points", va="center", fontsize=7, color=TEXT_2,
+                            annotation_clip=False)
+    _headline(fig, "Every layout loses evenness with depth; balancing lifts the late layers in every one of them",
+              sub="Final evenness per layer. Outlined cells are 8-expert layers, the rest have 4. Mean over seeds; "
+                  "a dash is a layout not run.", top=0.85)
+    _colorbar(fig, image, axes, "final evenness", pad=0.05)
+    return fig
+
+
+def plot_evenness_by_k(table):
+    """Final evenness for every k and layer, for 8 and 16 experts per layer (uniform layouts, no balancing)."""
+    import matplotlib.pyplot as plt
+
+    part = table[table.makes_choice & (table.alpha == 0)]
+    counts = [8, 16]
+    grids = []
+    for count in counts:
+        rows = part[(part.experts == count)]
+        rows = rows[rows.groupby("run").experts.transform("nunique") == 1]
+        uniform_k = rows.groupby("run").top_k.transform("nunique") == 1
+        grids.append(rows[uniform_k].pivot_table(index="top_k", columns="layer", values="evenness_end"))
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.2), gridspec_kw={"width_ratios": [1, 1]})
+    for ax, count, grid in zip(axes, counts, grids):
+        image = heatmap(ax, grid, vmin=0.3, vmax=1, rows=[f"k = {k}" for k in grid.index],
+                        columns=[f"L{i}" for i in grid.columns], title=f"{count} experts per layer", xlabel="layer",
+                        fontsize=7.5)
+    _headline(fig, "Each extra expert per token lifts evenness in almost every layer, and layer 7 trails at every k",
+              sub="Final evenness, mean over seeds; uniform k, no balancing. k = E makes no choice and is left out.",
+              top=0.86)
+    _colorbar(fig, image, axes, "final evenness")
+    return fig
+
+
+def plot_balancing_by_layer(groups):
+    """For each balancing strength (rows) and layer (columns): the lowest evenness reached during training and
+    the final evenness, plus the dead experts per run. Mean over the runs in each group."""
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    lowest, final, dead = {}, {}, {}
+    for name, runs in groups.items():
+        curves = {layer: mean_curve([layer_curves(run, layer)[0] for run in runs]) for layer in range(8)}
+        lowest[name] = {f"L{layer}": min(c) for layer, c in curves.items()}
+        final[name] = {f"L{layer}": c[-1] for layer, c in curves.items()}
+        dead[name] = sum(len(dead_experts(run)) for run in runs) / len(runs)
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 3.4), gridspec_kw={"width_ratios": [1, 1, 0.32]})
+    heatmap(axes[0], pd.DataFrame(lowest).T, vmin=0.3, vmax=1, title="Lowest evenness during training",
+            xlabel="layer")
+    image = heatmap(axes[1], pd.DataFrame(final).T, vmin=0.3, vmax=1, title="Final evenness", xlabel="layer")
+    axes[1].set_yticklabels([])
+    names = list(groups)
+    axes[2].barh(range(len(names)), [dead[n] for n in names], color=MOE, height=0.6, zorder=3)
+    for y, n in enumerate(names):
+        axes[2].annotate(f"{dead[n]:.1f}", (dead[n], y), xytext=(4, 0), textcoords="offset points", va="center",
+                         fontsize=8, color=TEXT_2)
+    axes[2].set_yticks(range(len(names)), [])
+    axes[2].invert_yaxis()
+    axes[2].set_xlim(0, max(dead.values()) * 1.5 + 0.5)
+    _style(axes[2], "Dead experts per run")
+    axes[2].grid(False)
+    axes[2].set_xticks([])
+    axes[2].spines["bottom"].set_visible(False)
+    _headline(fig, "Weak balancing still lets the late layers collapse; from α = 0.1 no layer dips below 0.92 and all end even",
+              sub="8 experts, k = 2; each cell is the mean over seeds of one layer's evenness curve.", top=0.8)
+    _colorbar(fig, image, axes[:2], "evenness")
+    return fig
+
+
+def plot_dead_grid(runs):
+    """Dead experts per run for every uniform (expert count, k) setting without balancing."""
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    rows = []
+    for run in runs:
+        if run["alpha"] == 0 and len(set(run["experts"])) == 1 and len(set(run["top_k"])) == 1 \
+                and run["variant"] == "standard":
+            rows.append({"experts": run["experts"][0], "k": run["top_k"][0], "dead": len(dead_experts(run)),
+                         "possible": sum(run["experts"])})
+    data = pd.DataFrame(rows)
+    data = data[data.k < data.experts]  # k = E makes no choice
+    grid = data.pivot_table(index="experts", columns="k", values="dead", aggfunc="mean")
+    share = data.groupby(["experts", "k"]).apply(lambda g: g.dead.sum() / g.possible.sum()).unstack("k")
+    fig, axes = plt.subplots(1, 2, figsize=(13, 3.4))
+    image = heatmap(axes[0], grid, fmt="{:.1f}", vmin=0, rows=[f"E = {e}" for e in grid.index],
+                    columns=list(grid.columns), title="Dead experts per run", xlabel="experts per token (k)")
+    _colorbar(fig, image, axes[0], "dead experts per run")
+    image = heatmap(axes[1], share, fmt="{:.0%}", vmin=0, rows=[f"E = {e}" for e in share.index],
+                    columns=list(share.columns), title="Share of all experts that die", xlabel="experts per token (k)")
+    _colorbar(fig, image, axes[1], "share of experts", fmt="percent")
+    _headline(fig, "Deaths pile up where many experts compete for two slots, and stop once k reaches about 6",
+              sub="Uniform layouts without balancing, mean over seeds. A dash is a setting not run or with k = E (no choice).", top=0.8)
+    return fig
+
+
+def plot_seed_agreement(per_run, table):
+    """Left: each setting's late-layer evenness with seed 0 against seed 1. Right: the same for every single
+    layer. Points on the diagonal mean the two seeds agree."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    runs = per_run[per_run.variant == "standard"].copy()
+    runs["setting"] = runs["shape"] + " α" + runs.alpha.astype(str)
+    late = runs.pivot_table(index="setting", columns="seed", values="late_evenness_end").dropna(subset=[0, 1])
+    layers = table[table.makes_choice & ~table.frozen_router & (table.variant == "standard")].copy()
+    layers["setting"] = layers.run.str.replace(r"_s\d+$", "", regex=True)
+    single = layers.pivot_table(index=["setting", "layer"], columns="seed", values="evenness_end").dropna(subset=[0, 1])
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.8))
+    for ax, data, title in ((axes[0], late, f"Mean of layers 5-7 ({len(late)} settings)"),
+                            (axes[1], single, f"Single layers ({len(single)} layers)")):
+        ax.plot([0, 1.05], [0, 1.05], color=GRID, linewidth=1.5, zorder=1)
+        ax.scatter(data[0], data[1], s=22, color=MOE, alpha=0.75, linewidths=0, zorder=3)
+        gap = (data[0] - data[1]).abs()
+        r = np.corrcoef(data[0], data[1])[0, 1]
+        ax.annotate(f"r = {r:.2f}\nmedian gap {gap.median():.3f}\nlargest gap {gap.max():.2f}", (0.04, 0.96),
+                    xycoords="axes fraction", va="top", fontsize=8.5, color=TEXT)
+        ax.set_xlim(0.2, 1.03)
+        ax.set_ylim(0.2, 1.03)
+        ax.set_aspect("equal")
+        _style(ax, title, "final evenness, seed 0", "final evenness, seed 1")
+    _headline(fig, "Seeds agree on averages over layers, much less on single layers",
+              sub="Every setting run with two seeds. On the grey diagonal the two seeds give the same evenness.",
+              top=0.84)
+    return fig
+
+
+def plot_profile_compare(profiles, headline=None, sub=None):
+    """Small panels, one per measure, comparing sets of runs side by side (e.g. full-width vs partitioned).
+
+    profiles: {label: {measure: value}}; the first label is grey, the second orange."""
+    import matplotlib.pyplot as plt
+
+    labels = list(profiles)
+    measures = list(profiles[labels[0]])
+    colors = [MUTED, MOE][:len(labels)]
+    fig, axes = plt.subplots(1, len(measures), figsize=(2.5 * len(measures), 3.1))
+    for ax, measure in zip(axes, measures):
+        values = [profiles[label][measure] for label in labels]
+        ax.bar(range(len(labels)), values, color=colors, width=0.65, zorder=3)
+        percent = "settled" in measure
+        for x, v in enumerate(values):
+            ax.annotate(f"{v:.0%}" if percent else f"{v:.2f}" if v < 10 else f"{v:,.0f}", (x, v), xytext=(0, 3),
+                        textcoords="offset points", ha="center", fontsize=8.5, color=TEXT)
+        ax.set_xticks(range(len(labels)), [label.replace(" ", "\n", 1) for label in labels], fontsize=8)
+        ax.set_ylim(0, max(values) * 1.25)
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        _style(ax, None)
+        ax.set_title(measure, fontsize=9.5, color=TEXT, loc="left")
+        ax.grid(False)
+    if headline:
+        _headline(fig, headline, sub=sub, top=0.74 if sub else 0.8)
     return fig

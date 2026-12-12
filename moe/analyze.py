@@ -187,17 +187,27 @@ def expert_summary(routing, tokenizer, types):
 
 # ---------------------------------------------------------------------------- plots
 
-def plot_word_types(routing, types, layers=None):
+def plot_word_types(routing, types, layers=None, headline=None):
     """One heatmap per layer: rows are experts, columns are word types, the number is the lift.
 
     Dark = the expert takes that word type far more than its usual share. Pale = average or less
-    (a number near 0 means the expert almost never sees that word type).
+    (a number near 0 means the expert almost never sees that word type). Every panel carries the word types
+    along its top, and the color key sits in its own column to the right, clear of the cells.
     """
     layers = range(len(routing["num_experts"])) if layers is None else list(layers)
     tables = [lift_table(routing, types, layer) for layer in layers]
-    fig, axes = plt.subplots(len(tables), 1, figsize=(12, 0.4 * sum(len(t) for t in tables) + 0.5 * len(tables)),
-                             gridspec_kw=dict(height_ratios=[len(t) for t in tables], hspace=0.25), squeeze=False)
-    for i, (ax, layer, table) in enumerate(zip(axes[:, 0], layers, tables)):
+    label_space = 0.95  # inches above each panel for its word-type labels
+    heights = [0.36 * len(t) for t in tables]
+    head = 0.45 if headline else 0.1
+    total = sum(heights) + label_space * len(tables) + head + 0.3
+    fig = plt.figure(figsize=(12, total))
+    left, right = 0.2, 0.86
+    y = 1 - head / total
+    image = None
+    for layer, table, h in zip(layers, tables, heights):
+        y -= label_space / total
+        ax = fig.add_axes((left, y - h / total, right - left, h / total))
+        y -= h / total
         values = table.to_numpy()
         image = ax.imshow(np.log2(np.clip(values, 1, 8)), cmap=PREFER_COLORS, vmin=0, vmax=3, aspect="auto")
         for (row, col), value in np.ndenumerate(values):
@@ -206,20 +216,20 @@ def plot_word_types(routing, types, layers=None):
         labels = expert_labels(routing, types, layer)
         ax.set_yticks(range(len(table)), [f"L{layer} expert {e}: {label}" for e, label in enumerate(labels)],
                       fontsize=8)
-        ax.set_xticks(range(table.shape[1]), table.columns, rotation=35, fontsize=8)
-        if i == 0:  # Word types along the top of the first panel and the bottom of the last one.
-            ax.tick_params(labeltop=True, labelbottom=len(tables) == 1)
-            plt.setp(ax.get_xticklabels(), ha="left")
-        elif i < len(tables) - 1:
-            ax.tick_params(labelbottom=False)
-        if i == len(tables) - 1:
-            plt.setp(ax.get_xticklabels(), ha="right")
-        ax.tick_params(length=0)
+        ax.set_xticks(range(table.shape[1]), table.columns, rotation=35, fontsize=8, ha="left")
+        ax.tick_params(labeltop=True, labelbottom=False, length=0)
         for spine in ax.spines.values():
             spine.set_visible(False)
-    bar = fig.colorbar(image, ax=axes[:, 0], shrink=0.25, pad=0.01)
+    bar_height = min(2.2, sum(heights)) / total
+    cax = fig.add_axes((0.89, 1 - head / total - label_space / total - bar_height, 0.015, bar_height))
+    bar = fig.colorbar(image, cax=cax)
     bar.set_ticks([0, 1, 2, 3], labels=["≤1x", "2x", "4x", "8x"])
-    bar.set_label("lift (how much more than its usual share)")
+    bar.set_label("lift (how much more\nthan its usual share)", fontsize=8.5)
+    bar.outline.set_visible(False)
+    bar.ax.tick_params(labelsize=8, length=0)
+    if headline:
+        fig.suptitle(headline, x=0.01, y=1 - 0.15 / total, ha="left", va="top", fontsize=12.5, fontweight="bold",
+                     color="#191919")
     plt.show()
 
 
@@ -364,10 +374,25 @@ def show_word(routing, tokenizer, layer, word, n=5, seed=0, min_share=0.01):
 # ---------------------------------------------------------------------------- knocking experts out
 
 def ablation_table(model, tokenizer, docs, n=5, min_count=5):
+    """What breaks when each expert is knocked out (its tokens fall back to their next-best expert); see
+    ablation_numbers for the columns. A styled table."""
+    return style_ablation(ablation_numbers(model, tokenizer, docs, n, min_count))
+
+
+def style_ablation(numbers):
+    """ablation_numbers as a styled table, with a bar for the overall loss increase."""
+    table = numbers.style.hide().format("{:+.2f}", subset=["loss_up_overall", "loss_up_its_tokens"])
+    table = table.format("{:.0%}", subset=["routed_here"])
+    table = table.bar(subset=["loss_up_overall"], color="#f5baba", vmin=0)
+    return table.set_properties(subset=["breaks"], **{"text-align": "left"})
+
+
+def ablation_numbers(model, tokenizer, docs, n=5, min_count=5):
     """What breaks when each expert is knocked out (its tokens fall back to their next-best expert).
 
     loss_up_overall    increase in average next-token loss over all tokens
     loss_up_its_tokens increase on just the tokens that were routed to the expert
+    routed_here        share of tokens that use the expert (in any of their k slots)
     breaks             the predictions hurt most, as "token → next token (loss increase)": after
                        the token on the left, the model gets much worse at predicting the one on the right
     """
@@ -392,10 +417,9 @@ def ablation_table(model, tokenizer, docs, n=5, min_count=5):
                 text = f"{show_token(tokenizer, pairs[p] // vocab)} → {show_token(tokenizer, pairs[p] % vocab)}"
                 breaks.setdefault(text, f"{text} (+{mean[p]:.1f})")
             rows.append(dict(layer=layer, expert=expert, loss_up_overall=np.nanmean(delta),
-                             loss_up_its_tokens=delta[routed].mean(), breaks="   ".join(breaks.values())))
-    table = pd.DataFrame(rows).style.hide().format("{:+.2f}", subset=["loss_up_overall", "loss_up_its_tokens"])
-    table = table.bar(subset=["loss_up_overall"], color="#f5baba", vmin=0)
-    return table.set_properties(subset=["breaks"], **{"text-align": "left"})
+                             loss_up_its_tokens=delta[routed].mean(), routed_here=routed.mean(),
+                             breaks="   ".join(breaks.values())))
+    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------------------- across runs
@@ -409,6 +433,10 @@ def layer_numbers(routing, types):
                  (guess from word type - guess nothing) / (1 - guess nothing). 0 = word type says nothing
                  about the expert; 1 = it tells you the expert every time. Comparable across expert counts.
     token_fixes  the same for knowing the token itself.
+    type_gain    guess from word type - guess nothing, in accuracy points (no denominator).
+    type_nmi     normalized mutual information between the top expert and the word type, over every token
+                 (0 = independent, 1 = one gives the other away). It has no "guess nothing" baseline at all,
+                 so it checks that type_fixes doesn't rise only because the busiest expert's share falls.
     """
     from moe.dynamics import evenness
 
@@ -428,6 +456,8 @@ def layer_numbers(routing, types):
                          busiest_share=expert_weights(routing, layer).mean(0).max(),
                          guess_nothing=nothing, guess_type=by_type, guess_token=by_token,
                          type_fixes=(by_type - nothing) / (1 - nothing) if nothing < 1 else np.nan,
+                         type_gain=by_type - nothing,
+                         type_nmi=_mutual_information(top.astype(int), np.unique(types, return_inverse=True)[1]),
                          token_fixes=(by_token - nothing) / (1 - nothing) if nothing < 1 else np.nan))
     return pd.DataFrame(rows)
 
@@ -446,35 +476,406 @@ def randomize_routers(model, seed=0):
     return model
 
 
-def plot_evenness_vs_specialization(table, group="group", label="label", title=None):
-    """One dot per model: mean evenness over its layers (x) against the mean share of guessing errors
-    that the word type fixes (y). Colored by `group` (at most 4 groups + gray for a group named
-    'random routers'); each dot is labelled."""
-    from moe.dynamics import CATEGORICAL, MUTED, TEXT_2, _style
+# ---------------------------------------------------------------------------- figures that state their finding
 
-    per_model = table.groupby([group, label], sort=False)[["evenness", "type_fixes"]].mean().reset_index()
-    groups = list(dict.fromkeys(per_model[group]))
-    palette = iter(CATEGORICAL)
-    colors = {g: MUTED if g == "random routers" else next(palette) for g in groups}
-    fig, ax = plt.subplots(figsize=(8.5, 5.2))
-    placed = {}  # one label per position: a run that is in two groups is labelled once, with both names
+def layer_guesses(routing, types):
+    """layer_summary's guess accuracies as a plain DataFrame: one row per layer."""
+    train = routing["doc"] % 2 == 0
+    rows = []
+    for layer in range(len(routing["num_experts"])):
+        top = routing["experts"][:, layer, 0]
+        rows.append({"layer": layer,
+                     "nothing (busiest expert)": _accuracy(top, np.zeros_like(top), train),
+                     "position in the story": _accuracy(top, routing["position"] // 16, train),
+                     "word type": _accuracy(top, types, train),
+                     "the token itself": _accuracy(top, routing["token"], train)})
+    return pd.DataFrame(rows).set_index("layer")
+
+
+def plot_layer_guesses(guesses):
+    """One row per layer: how often each clue guesses a token's top expert correctly (held-out half)."""
+    from moe.dynamics import MUTED, ORANGE_RAMP, TEXT_2, _headline, _percent, _style
+
+    styles = {"nothing (busiest expert)": (MUTED, "o"), "position in the story": ("#8c8c8c", "o"),
+              "word type": (ORANGE_RAMP[1], "o"), "the token itself": (ORANGE_RAMP[-1], "o")}
+    fig, ax = plt.subplots(figsize=(10, 4.4))
+    layers = list(guesses.index)
+    for layer in layers:
+        row = guesses.loc[layer]
+        ax.plot([row.min(), row.max()], [layer, layer], color="#e6e6e6", linewidth=3, zorder=1)
+    for name, (color, marker) in styles.items():
+        ax.scatter(guesses[name], layers, s=70, color=color, marker=marker, label=name, zorder=3,
+                   edgecolors="white", linewidths=1.2)
+    ax.set_yticks(layers, [f"layer {i}" for i in layers])
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1.02)
+    _percent(ax.xaxis)
+    _style(ax, None, "share of tokens whose top expert the clue guesses correctly")
+    ax.grid(False, axis="y")
+    ax.legend(frameon=False, fontsize=8.5, labelcolor=TEXT_2, loc="upper center", ncol=4,
+              bbox_to_anchor=(0.5, 1.1), handletextpad=0.2, columnspacing=1.2)
+    _headline(fig, "Knowing the token almost gives away its expert early on; later layers depend more on context",
+              sub="Each row is a layer; each dot is one clue to a token's top expert. Learned on half the stories, "
+                  "checked on the other half.", top=0.8)
+    return fig
+
+
+def plot_specialization_across(across):
+    """Two panels sharing one row per model: evenness (left) and the share of guessing errors that the word
+    type fixes (right), means over layers. Rows are grouped by sweep."""
+    from moe.dynamics import MOE, MUTED, TEXT, TEXT_2, _headline, _percent, _style
+
+    per_model = across.groupby(["group", "label"], sort=False)[["evenness", "type_fixes"]].mean().reset_index()
+    groups = list(dict.fromkeys(per_model.group))
+    rows, labels, colors, y = [], [], [], 0
+    separators = []
     for g in groups:
-        part = per_model[per_model[group] == g]
-        ax.scatter(part.evenness, part.type_fixes, s=40, color=colors[g], label=g, zorder=3, linewidths=0)
-        if g != "random routers" and len(part) > 1:
-            ax.plot(part.evenness, part.type_fixes, color=colors[g], linewidth=0.8, alpha=0.5, zorder=2)
-        for i, row in enumerate(part.itertuples()):
-            key = (round(row.evenness, 4), round(row.type_fixes, 4))
-            if key in placed:
-                placed[key].set_text(placed[key].get_text() + " = " + getattr(row, label))
+        part = per_model[per_model.group == g]
+        for item in part.itertuples():
+            rows.append((y, item.evenness, item.type_fixes))
+            labels.append(item.label)
+            colors.append(MUTED if g == "random routers" else MOE)
+            y += 1
+        separators.append((y - len(part), y - 1, g))
+        y += 0.8
+    fig, (left, right) = plt.subplots(1, 2, figsize=(11.5, 0.3 * y + 2), sharey=True)
+    ys = [r[0] for r in rows]
+    for ax, column, title in ((left, 1, "Evenness (1 = every expert used equally)"),
+                              (right, 2, "Share of guessing errors the word type fixes")):
+        values = [r[column] for r in rows]
+        ax.hlines(ys, 0, values, color="#e6e6e6", linewidth=2, zorder=1)
+        ax.scatter(values, ys, s=55, color=colors, zorder=3, linewidths=0)
+        for yy, v in zip(ys, values):
+            if v == v:
+                ax.annotate(f"{v:.2f}" if column == 1 else f"{v:.0%}", (v, yy), xytext=(6, 0),
+                            textcoords="offset points", va="center", fontsize=7.5, color=TEXT_2)
+        ax.set_xlim(0, 1.12 if column == 1 else max(values) * 1.3)
+        if column == 2:
+            _percent(ax.xaxis)
+        _style(ax, title)
+        ax.grid(False, axis="y")
+    left.set_yticks(ys, labels)
+    left.invert_yaxis()
+    for start, end, g in separators:
+        left.annotate(g, (0, start - 0.6), xycoords=("axes fraction", "data"), fontsize=8.5, color=TEXT,
+                      fontweight="bold", va="center", annotation_clip=False)
+    _headline(fig, "Balancing makes experts more specialized, not less; the expert count changes evenness, "
+                   "not specialization",
+              sub="Means over each model's layers, seed 0, 500 held-out stories. Grey: the balanced model with its "
+                  "routers re-initialized.", top=1 - 1.05 / (0.3 * y + 2))
+    return fig
+
+
+# ---------------------------------------------------------------------------- a closer look: heatmaps
+
+def _layer_grid(routing, values_of_layer):
+    """(L, max E) array from a function giving one value per expert of a layer; NaN past a layer's experts."""
+    counts = routing["num_experts"]
+    grid = np.full((len(counts), max(counts)), np.nan)
+    for layer, count in enumerate(counts):
+        grid[layer, :count] = values_of_layer(layer)
+    return grid
+
+
+def plot_load_map(routing):
+    """Two heatmaps, layers x experts: each expert's share of its layer's work (mean routing weight), and its
+    knock-on: the share of tokens that use it in either slot."""
+    from moe.dynamics import _colorbar, _headline, heatmap
+
+    work = _layer_grid(routing, lambda layer: expert_weights(routing, layer).mean(0))
+    used = _layer_grid(routing, lambda layer: np.stack([(routing["experts"][:, layer] == e).any(1)
+                                                         for e in range(routing["num_experts"][layer])], 1).mean(0))
+    layers = [f"layer {i}" for i in range(len(work))]
+    experts = [f"e{e}" for e in range(work.shape[1])]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 0.42 * len(work) + 2))
+    image = heatmap(axes[0], work, fmt="{:.0%}", vmin=0, rows=layers, columns=experts,
+                    title="Share of the layer's work", xlabel="expert")
+    _colorbar(fig, image, axes[0], "share of work", fmt="percent")
+    image = heatmap(axes[1], used, fmt="{:.0%}", vmin=0, vmax=1, rows=[""] * len(work), columns=experts,
+                    title="Share of tokens that use it (either slot)", xlabel="expert")
+    _colorbar(fig, image, axes[1], "share of tokens", fmt="percent")
+    k = routing["experts"].shape[2]
+    busiest = np.nanmax(work, 1)
+    _headline(fig, f"The busiest expert of each layer does {busiest.min():.0%} to {busiest.max():.0%} of its work, "
+                   f"where an even split would give {1 / max(routing['num_experts']):.0%}",
+              sub=f"An even split would give every expert 1/E of the work and {k}/E of the tokens. "
+                  "Mixing weights decide the work; the top-k choice decides the tokens.", top=0.8)
+    return fig
+
+
+def plot_router_confidence(routing, bins=20):
+    """How decisive the router is: for every layer, the distribution of the top expert's mixing weight
+    (0.5 = a coin flip between the two picks, 1 = all on one expert), with the median marked."""
+    from moe.dynamics import BLUES, TEXT_2, _cmap, _headline, _style
+
+    counts = routing["num_experts"]
+    k = routing["experts"].shape[2]
+    edges = np.linspace(1 / k, 1, bins + 1)
+    top = routing["weights"][:, :, 0]
+    hist = np.stack([np.histogram(top[:, layer], edges)[0] / len(top) for layer in range(len(counts))])
+    fig, ax = plt.subplots(figsize=(11, 0.4 * len(counts) + 1.8))
+    image = ax.imshow(hist, cmap=_cmap(BLUES, "blues"), aspect="auto", interpolation="nearest",
+                      extent=(edges[0], edges[-1], len(counts) - 0.5, -0.5))
+    medians = np.median(top, 0)
+    ax.scatter(medians, range(len(counts)), marker="|", s=260, color="#e34948", linewidths=2.2, zorder=3)
+    for layer, m in enumerate(medians):
+        ax.annotate(f"median {m:.2f}", (edges[-1], layer), xytext=(6, 0), textcoords="offset points", va="center",
+                    fontsize=8, color=TEXT_2, annotation_clip=False)
+    ax.set_yticks(range(len(counts)), [f"layer {i}" for i in range(len(counts))])
+    _style(ax, None, f"weight of the top expert (1/{k} = an even split between the {k} picks, 1 = all on one)")
+    ax.grid(False)
+    bar = fig.colorbar(image, ax=ax, pad=0.09, shrink=0.8, aspect=25)
+    bar.outline.set_visible(False)
+    bar.ax.tick_params(labelsize=8, colors=TEXT_2, length=0)
+    bar.set_label("share of tokens", fontsize=8.5, color=TEXT_2)
+    _headline(fig, f"The router leans on its first pick: the median token gives it {medians.min():.2f} to "
+                   f"{medians.max():.2f} of its weight, depending on the layer",
+              sub="Each row is a layer's distribution of the top expert's weight over all tokens; the red tick is "
+                  "the median.", top=0.8)
+    return fig
+
+
+def _mutual_information(a, b):
+    """Normalized mutual information of two label arrays: 0 = independent, 1 = one determines the other."""
+    joint = np.zeros((a.max() + 1, b.max() + 1))
+    np.add.at(joint, (a, b), 1)
+    joint /= joint.sum()
+    pa, pb = joint.sum(1), joint.sum(0)
+    nz = joint > 0
+    mi = (joint[nz] * np.log(joint[nz] / np.outer(pa, pb)[nz])).sum()
+    ha = -(pa[pa > 0] * np.log(pa[pa > 0])).sum()
+    hb = -(pb[pb > 0] * np.log(pb[pb > 0])).sum()
+    return mi / np.sqrt(ha * hb) if ha > 0 and hb > 0 else np.nan
+
+
+def plot_pathways(routing, types=None):
+    """Do tokens take fixed paths through the experts? Left: normalized mutual information between the top
+    experts of every pair of layers. Right: for the most linked pair of neighbouring layers, how much more
+    often than chance each expert of the lower layer hands a token to each expert of the upper one."""
+    from moe.dynamics import _colorbar, _headline, heatmap
+
+    top = routing["experts"][:, :, 0].astype(int)
+    L = top.shape[1]
+    nmi = np.full((L, L), np.nan)
+    for i in range(L):
+        for j in range(L):
+            if i != j:
+                nmi[i, j] = _mutual_information(top[:, i], top[:, j])
+    neighbours = [nmi[i, i + 1] for i in range(L - 1)]
+    lower = int(np.nanargmax(neighbours))
+    a, b = top[:, lower], top[:, lower + 1]
+    joint = np.zeros((a.max() + 1, b.max() + 1))
+    np.add.at(joint, (a, b), 1)
+    lift = joint / joint.sum() / np.outer(joint.sum(1) / joint.sum(), joint.sum(0) / joint.sum())
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
+    names = [f"L{i}" for i in range(L)]
+    image = heatmap(axes[0], nmi, fmt="{:.2f}", vmin=0, rows=names, columns=names,
+                    title="How much one layer's expert tells you about another's", xlabel="layer", ylabel="layer")
+    _colorbar(fig, image, axes[0], "normalized mutual information")
+    image = heatmap(axes[1], np.log2(np.clip(lift, 1 / 8, 8)), fmt="{:.1f}", center=0,
+                    rows=[f"e{e}" for e in range(lift.shape[0])], columns=[f"e{e}" for e in range(lift.shape[1])],
+                    title=f"Hand-offs from layer {lower} to layer {lower + 1}", xlabel=f"top expert in layer {lower + 1}",
+                    ylabel=f"top expert in layer {lower}")
+    for text, value in zip(axes[1].texts, lift.ravel()):
+        text.set_text(f"{value:.1f}")
+    bar = _colorbar(fig, image, axes[1], "times more often than chance")
+    bar.set_ticks([-3, -2, -1, 0, 1, 2, 3], labels=["⅛", "¼", "½", "1", "2", "4", "8"])
+    _headline(fig, f"Routing is linked across layers: some hand-offs happen {lift.max():.0f} times more often than "
+                   "chance, and others almost never",
+              sub="Left: 0 = one layer's expert says nothing about the other's, 1 = it gives it away. Right: red = "
+                  "more often than if the two layers chose independently.",
+              top=0.84)
+    return fig
+
+
+def plot_ablation(numbers):
+    """Two heatmaps, layers x experts, from ablation_numbers: the loss increase over all tokens when the expert
+    is knocked out, and on just the tokens routed to it."""
+    from moe.dynamics import _colorbar, _headline, heatmap
+
+    overall = numbers.pivot(index="layer", columns="expert", values="loss_up_overall")
+    own = numbers.pivot(index="layer", columns="expert", values="loss_up_its_tokens")
+    fig, axes = plt.subplots(1, 2, figsize=(13, 0.42 * len(overall) + 2))
+    image = heatmap(axes[0], overall, fmt="{:+.2f}", vmin=0, rows=[f"layer {i}" for i in overall.index],
+                    columns=[f"e{e}" for e in overall.columns], title="Loss increase over all tokens", xlabel="expert")
+    _colorbar(fig, image, axes[0], "increase in next-token loss")
+    image = heatmap(axes[1], own, fmt="{:+.2f}", vmin=0, rows=[""] * len(own),
+                    columns=[f"e{e}" for e in own.columns], title="Loss increase on the tokens it handles",
+                    xlabel="expert")
+    _colorbar(fig, image, axes[1], "increase in next-token loss")
+    worst_layer = overall.mean(1).idxmax()
+    rest = overall.drop(index=worst_layer).to_numpy()
+    _headline(fig, f"Layer {worst_layer}'s experts matter most: removing one adds up to "
+                   f"{overall.loc[worst_layer].max():.2f} to the loss, against at most {np.nanmax(rest):.2f} elsewhere",
+              sub="Each expert is removed in turn; its tokens fall back to their next-best expert. Darker = the model "
+                  "suffers more.", top=0.8)
+    return fig
+
+
+def _model_order(across):
+    """(group, label) pairs in display order: groups as they first appear, the random routers right after the
+    balancing sweep they come from."""
+    groups = list(dict.fromkeys(across.group))
+    if "random routers" in groups:
+        groups.remove("random routers")
+        after = next((i for i, g in enumerate(groups) if g.startswith("balancing")), len(groups) - 1)
+        groups.insert(after + 1, "random routers")
+    pairs = list(dict.fromkeys(zip(across.group, across.label)))
+    return [pair for g in groups for pair in pairs if pair[0] == g]
+
+
+def plot_across_heatmaps(across):
+    """Two heatmaps with one row per model and one column per layer: evenness and the word-type fixes,
+    grouped by sweep (a bold row names each sweep). The colored table of the original notebook, for every
+    model in section 7."""
+    from moe.dynamics import TEXT, _colorbar, _headline, heatmap
+
+    order = _model_order(across)
+    rows, labels, spacers = [], [], []
+    for i, (group, label) in enumerate(order):
+        if i == 0 or group != order[i - 1][0]:
+            spacers.append(len(rows))
+            rows.append(None)
+            labels.append(group)
+        rows.append((group, label))
+        labels.append(label)
+    grids = []
+    for value in ("evenness", "type_fixes"):
+        table = across.pivot_table(index=["group", "label"], columns="layer", values=value, sort=False)
+        grids.append(np.array([table.loc[r].to_numpy() if r is not None and r in table.index else np.full(table.shape[1], np.nan)
+                               for r in rows]))
+    layers = [f"L{i}" for i in sorted(across.layer.unique())]
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 0.34 * len(rows) + 2.2), sharey=True)
+    percent = lambda v: f"{max(v, 0):.0%}"
+    image = heatmap(axes[0], grids[0], fmt="{:.2f}", vmin=0, vmax=1, rows=labels, columns=layers,
+                    title="Evenness", xlabel="layer", fontsize=7.5)
+    _colorbar(fig, image, axes[0], "evenness")
+    image = heatmap(axes[1], grids[1], fmt=percent, vmin=0, rows=labels, columns=layers,
+                    title="Share of guessing errors the word type fixes", xlabel="layer", fontsize=7.5)
+    _colorbar(fig, image, axes[1], "word type fixes", fmt="percent")
+    for ax in axes:
+        for text in list(ax.texts):
+            if round(text.get_position()[1]) in spacers:
+                text.remove()
+    for r, tick in enumerate(axes[0].get_yticklabels()):
+        if r in spacers:
+            tick.set_fontweight("bold")
+            tick.set_color(TEXT)
+    _headline(fig, "Word type predicts the expert in every balanced layer; it fades where routing collapses and "
+                   "almost vanishes with random routers",
+              sub="Seed 0, 500 held-out stories. A dash: the layer uses every expert (k = E), so it makes no choice.",
+              top=0.89)
+    return fig
+
+
+def plot_model_metrics(across, headline="Every model in section 8 on five measures (means over layers)"):
+    """One row per model, one column per measure (mean over layers), each column colored on its own scale and
+    labelled with its value. Darker always means the desirable end: more even, a smaller busiest expert, more
+    specialized, lower test loss. Test loss is colored within each group, since from-scratch and pretrained
+    models are not on the same scale."""
+    from moe.dynamics import BLUES, TEXT, TEXT_2, _cmap, _headline
+
+    columns = {"evenness": ("evenness", "{:.2f}", False), "busiest\nexpert's share": ("busiest_share", "{:.0%}", True),
+               "word type\nfixes": ("type_fixes", "{:.0%}", False), "token\nfixes": ("token_fixes", "{:.0%}", False),
+               "word type\nNMI": ("type_nmi", "{:.2f}", False), "test loss\n(within group)": ("test_loss", "{:.3f}", True)}
+    columns = {name: spec for name, spec in columns.items() if spec[0] in across}
+    per_model = across.groupby(["group", "label"], sort=False)[[c for c, _, _ in columns.values()]].mean()
+    per_model = per_model.reindex(pd.MultiIndex.from_tuples(_model_order(across)))
+    groups = [g for g, _ in per_model.index]
+    fig, ax = plt.subplots(figsize=(12, 0.36 * len(per_model) + 1.8))
+    cmap = _cmap(BLUES, "blues")
+    for c, (name, (column, fmt, lower_is_darker)) in enumerate(columns.items()):
+        values = per_model[column].to_numpy()
+        for r, v in enumerate(values):
+            if v != v:
+                ax.text(c, r, "–", ha="center", va="center", fontsize=8, color="#bbbbbb")
                 continue
-            placed[key] = ax.annotate(getattr(row, label), (row.evenness, row.type_fixes),
-                                      xytext=(5, 4 if i % 2 == 0 else -11), textcoords="offset points",
-                                      fontsize=7.5, color=colors[g])
-    ax.set_ylim(bottom=0)
-    ax.set_xlim(right=per_model.evenness.max() + 0.04)
-    _style(ax, title or "Evenness and specialization, one dot per run",
-           "evenness (1 = every expert used equally)", "share of guessing errors the word type fixes")
-    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper left")
-    fig.tight_layout()
+            scope = values if column != "test_loss" else values[[g == groups[r] for g in groups]]
+            lo, hi = np.nanmin(scope), np.nanmax(scope)
+            level = (v - lo) / ((hi - lo) or 1)
+            level = 1 - level if lower_is_darker else level
+            ax.add_patch(plt.Rectangle((c - 0.48, r - 0.46), 0.96, 0.92, color=cmap(0.12 + 0.75 * level), linewidth=0))
+            ax.text(c, r, fmt.format(v), ha="center", va="center", fontsize=8.5,
+                    color="white" if level > 0.65 else TEXT)
+    ax.set_xlim(-0.5, len(columns) - 0.5)
+    ax.set_ylim(len(per_model) - 0.5, -0.5)
+    ax.set_xticks(range(len(columns)), list(columns), fontsize=9)
+    ax.xaxis.tick_top()
+    ax.set_yticks(range(len(per_model)), [f"{label}" for _, label in per_model.index], fontsize=8.5)
+    for r in range(1, len(groups)):
+        if groups[r] != groups[r - 1]:
+            ax.axhline(r - 0.5, color=TEXT, linewidth=1)
+    for g in dict.fromkeys(groups):
+        ax.annotate(g, (len(columns) - 0.5, groups.index(g) - 0.3), xytext=(8, 0), textcoords="offset points",
+                    fontsize=8, color=TEXT_2, va="top", annotation_clip=False, style="italic")
+    ax.tick_params(length=0, colors=TEXT_2)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    _headline(fig, headline,
+              sub="Means over layers. Each column has its own color scale, darker = the desirable end (more even, smaller "
+                  "busiest expert, more specialized, lower loss).\nTest loss is scaled within each group; the random "
+                  "routers are not a trained model, so they have no test loss.", top=0.8)
+    return fig
+
+
+def plot_specialization_check(across):
+    """Is the rise in type_fixes with balancing real, or an effect of its denominator? Three panels, one row per
+    model: the two raw guess accuracies (busiest expert, word type) joined by a bar whose length is what the word
+    type adds; type_fixes; and the normalized mutual information between word type and top expert, which has no
+    baseline in it at all."""
+    from moe.dynamics import MOE, MUTED, ORANGE_RAMP, TEXT, TEXT_2, _headline, _percent, _style
+
+    order = _model_order(across)
+    per_model = across.groupby(["group", "label"], sort=False)[
+        ["guess_nothing", "guess_type", "type_fixes", "type_nmi"]].mean().reindex(pd.MultiIndex.from_tuples(order))
+    groups = [g for g, _ in per_model.index]
+    ys, y, starts = [], 0, {}
+    for i, g in enumerate(groups):
+        if i and g != groups[i - 1]:
+            y += 0.8
+        starts.setdefault(g, y)
+        ys.append(y)
+        y += 1
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 0.3 * y + 2.3), sharey=True,
+                             gridspec_kw={"width_ratios": [1.5, 1, 1], "wspace": 0.12})
+    raw, fixes, nmi = axes
+    colors = [MUTED if g == "random routers" else MOE for g in groups]
+    for yy, row in zip(ys, per_model.itertuples()):
+        raw.plot([row.guess_nothing, row.guess_type], [yy, yy], color=ORANGE_RAMP[0], linewidth=5, alpha=0.45,
+                 solid_capstyle="butt", zorder=2)
+        raw.scatter([row.guess_nothing], [yy], s=40, color="white", edgecolors=TEXT_2, linewidths=1.4, zorder=3)
+        raw.scatter([row.guess_type], [yy], s=40, color=ORANGE_RAMP[-1], linewidths=0, zorder=4)
+        gain = row.guess_type - row.guess_nothing
+        raw.annotate(f"+{gain * 100:.0f} pts", (max(row.guess_type, row.guess_nothing), yy), xytext=(6, 0),
+                     textcoords="offset points", va="center", fontsize=7.5, color=TEXT_2)
+    raw.set_xlim(0, 1.08)
+    _percent(raw.xaxis)
+    _style(raw, "Top expert guessed right: ○ busiest expert, ● word type", "share guessed right")
+    for ax, column, fmt, title in ((fixes, "type_fixes", "{:.0%}", "Errors the word type fixes"),
+                                   (nmi, "type_nmi", "{:.2f}", "NMI(word type; top expert)")):
+        values = per_model[column].to_numpy()
+        ax.hlines(ys, 0, values, color="#e6e6e6", linewidth=2, zorder=1)
+        ax.scatter(values, ys, s=45, color=colors, zorder=3, linewidths=0)
+        for yy, v in zip(ys, values):
+            ax.annotate(fmt.format(v), (v, yy), xytext=(6, 0), textcoords="offset points", va="center",
+                        fontsize=7.5, color=TEXT_2)
+        ax.set_xlim(0, np.nanmax(values) * 1.35)
+        if column == "type_fixes":
+            _percent(ax.xaxis)
+        _style(ax, title)
+    for ax in axes:
+        ax.grid(False, axis="y")
+    raw.set_yticks(ys, [label for _, label in per_model.index], fontsize=8.5)
+    raw.set_ylim(max(ys) + 0.7, -1.3)
+    for g, start in starts.items():
+        raw.annotate(g, (0, start - 0.65), xycoords=("axes fraction", "data"), fontsize=8.5, color=TEXT,
+                     fontweight="bold", va="center", annotation_clip=False)
+    bal = per_model.loc[[g.startswith("balancing") for g in groups]]
+    gain = bal.guess_type - bal.guess_nothing
+    _headline(fig, f"Balancing raises specialization on every measure: word type adds {gain.iloc[0] * 100:.0f} to "
+                   f"{gain.iloc[-1] * 100:.0f} points, NMI {bal.type_nmi.iloc[0]:.2f} to {bal.type_nmi.iloc[-1]:.2f}",
+              sub=f"Means over layers, seed 0. Raw accuracy from word type falls ({bal.guess_type.iloc[0]:.0%} to "
+                  f"{bal.guess_type.iloc[-1]:.0%}) only because a collapsed layer gets the busiest expert right for free; "
+                  "the gap and the NMI have no such default.", top=1 - 1.15 / (0.3 * y + 2.3), tight=False)
+    fig.subplots_adjust(top=1 - 1.45 / (0.3 * y + 2.3), left=0.18, right=0.98, wspace=0.12)
     return fig
