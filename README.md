@@ -83,12 +83,24 @@ On CUDA, `run.py` enables `torch.compile` on the transformer body, `bf16` autoca
 
 ## Notebooks & Expert Analysis
 
+### The results, as one story
+
+Four notebooks hold the project's results. Read them in this order; each answers the question the one before it raises.
+
+![The four notebooks](figures/notebook_story.svg)
+
+1. **`MoEvsDense.ipynb`**: is a sparse model worth it? The MoE wins back about two-thirds of the gap to a dense model of its size.
+2. **`DesignChoices.ipynb`**: which settings matter? More experts per token help; more experts per layer don't; balancing never hurts.
+3. **`ExpertDynamics.ipynb`**: when does the routing form? Early: it collapses, partly recovers, then locks in.
+4. **`AnalyzeExperts.ipynb`**: what does each expert learn? Early layers sort by word, late layers by context, and balancing sharpens both.
+
+### Other notebooks
+
 If you want to understand the model qualitatively or inspect what trained experts actually do:
 
 - **`TinyStories.ipynb`** — Explores the original dense TinyStories-1M model before any surgery.
 - **`BuildMoE.ipynb`** — Walks through replacing the dense MLPs with `Mixture` layers, verifying sparse vs. dense equivalence, and training either locally or with the two-stage CUDA Triton trainer.
 - **`TrainDomains.ipynb`** — Trains frozen-backbone MoEs on individual corpora (Simple Wikipedia, Python, GSM8K, Gujarati Wikipedia) and on an equal mix of all five domains (`checkpoints/mixed_moe.pt`).
-- **`AnalyzeExperts.ipynb`** — Inspects token routing, part-of-speech lift, domain shifts, and expert ablation damage. Works with both `checkpoints/*.pt` and `run.py` folders via `moe.models.load_run(run_dir)`.
 - **`experiments.ipynb`** — Runs `run.py`'s trainer interactively inside Jupyter.
 
 To compare any notebook checkpoint or Hugging Face model directly against your `run.py` runs:

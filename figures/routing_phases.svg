@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 380" width="1000" height="380" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+<rect width="1000" height="380" fill="#FBFAF7"/>
+<text x="30" y="40" font-size="22" font-weight="700" fill="#2A2A2A">How a layer's routing develops: collapse, recover, lock</text>
+<text x="30" y="64" font-size="14" fill="#6B675F">A sketch of one late layer's evenness over training (1 = every expert used equally). The real curves follow.</text>
+<rect x="80" y="95" width="140" height="215" fill="#FBEFE6"/>
+<rect x="220" y="95" width="230" height="215" fill="#EEF2F7"/>
+<rect x="450" y="95" width="500" height="215" fill="#EEF3EF"/>
+<line x1="80" y1="310" x2="950" y2="310" stroke="#9C978C" stroke-width="1.5"/>
+<line x1="80" y1="95" x2="80" y2="310" stroke="#9C978C" stroke-width="1.5"/>
+<text x="70" y="115" font-size="12" fill="#6B675F" text-anchor="end">1</text>
+<text x="70" y="310" font-size="12" fill="#6B675F" text-anchor="end">0</text>
+<text x="40" y="210" font-size="12" fill="#6B675F" transform="rotate(-90 40 210)" text-anchor="middle">evenness</text>
+<path d="M80 115 C110 125 130 250 175 262 C200 268 215 262 230 255 C290 230 360 215 450 208 C600 205 800 205 950 205" fill="none" stroke="#244A75" stroke-width="3.5"/>
+<text x="150" y="135" font-size="15" font-weight="700" fill="#8A3A0E" text-anchor="middle">1 · Collapse</text>
+<text x="150" y="155" font-size="12" fill="#2A2A2A" text-anchor="middle">a few experts</text>
+<text x="150" y="171" font-size="12" fill="#2A2A2A" text-anchor="middle">grab most tokens</text>
+<text x="335" y="135" font-size="15" font-weight="700" fill="#244A75" text-anchor="middle">2 · Partly recover</text>
+<text x="335" y="155" font-size="12" fill="#2A2A2A" text-anchor="middle">work spreads back out,</text>
+<text x="335" y="171" font-size="12" fill="#2A2A2A" text-anchor="middle">but not all the way</text>
+<text x="700" y="135" font-size="15" font-weight="700" fill="#23573A" text-anchor="middle">3 · Locked</text>
+<text x="700" y="155" font-size="12" fill="#2A2A2A" text-anchor="middle">who gets which token stops changing,</text>
+<text x="700" y="171" font-size="12" fill="#2A2A2A" text-anchor="middle">while the experts keep learning and the loss keeps falling</text>
+<text x="80" y="332" font-size="12" fill="#6B675F">step 0</text>
+<text x="220" y="332" font-size="12" fill="#6B675F" text-anchor="middle">end of warmup</text>
+<text x="450" y="332" font-size="12" fill="#6B675F" text-anchor="middle">a few thousand steps</text>
+<text x="950" y="332" font-size="12" fill="#6B675F" text-anchor="end">end of training</text>
+<text x="30" y="365" font-size="12" fill="#6B675F">Early layers dip less and end more even; late layers dip most. Balancing (α ≥ 0.1) skips phase 1.</text>
+</svg>

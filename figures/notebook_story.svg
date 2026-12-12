@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9C978C"/></marker></defs>
+<rect width="1200" height="330" fill="#FBFAF7"/>
+<text x="30" y="40" font-size="22" font-weight="700" fill="#2A2A2A">The four notebooks, one story</text>
+<text x="30" y="64" font-size="14" fill="#6B675F">Read them left to right. Each one answers the question the one before it raises.</text>
+<g>
+<rect x="30" y="90" width="260" height="210" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="50" y="120" font-size="13" font-weight="700" fill="#6B675F">1 · MoEvsDense</text>
+<text x="50" y="150" font-size="17" font-weight="700" fill="#244A75">Is a sparse model</text>
+<text x="50" y="172" font-size="17" font-weight="700" fill="#244A75">worth it?</text>
+<text x="50" y="208" font-size="13" fill="#2A2A2A">Yes, partly: it wins back</text>
+<text x="50" y="226" font-size="13" fill="#2A2A2A">about two-thirds of the gap</text>
+<text x="50" y="244" font-size="13" fill="#2A2A2A">to a dense model its size.</text>
+<text x="50" y="280" font-size="12" fill="#6B675F">trained from scratch</text>
+</g>
+<line x1="294" y1="195" x2="324" y2="195" stroke="#9C978C" stroke-width="2" marker-end="url(#ar)"/>
+<g>
+<rect x="330" y="90" width="260" height="210" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="350" y="120" font-size="13" font-weight="700" fill="#6B675F">2 · DesignChoices</text>
+<text x="350" y="150" font-size="17" font-weight="700" fill="#244A75">Which settings</text>
+<text x="350" y="172" font-size="17" font-weight="700" fill="#244A75">matter?</text>
+<text x="350" y="208" font-size="13" fill="#2A2A2A">Use more experts per word,</text>
+<text x="350" y="226" font-size="13" fill="#2A2A2A">not more experts per layer.</text>
+<text x="350" y="244" font-size="13" fill="#2A2A2A">Balancing never hurts.</text>
+<text x="350" y="280" font-size="12" fill="#6B675F">pretrained backbone from here on</text>
+</g>
+<line x1="594" y1="195" x2="624" y2="195" stroke="#9C978C" stroke-width="2" marker-end="url(#ar)"/>
+<g>
+<rect x="630" y="90" width="260" height="210" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="650" y="120" font-size="13" font-weight="700" fill="#6B675F">3 · ExpertDynamics</text>
+<text x="650" y="150" font-size="17" font-weight="700" fill="#244A75">When does the</text>
+<text x="650" y="172" font-size="17" font-weight="700" fill="#244A75">routing form?</text>
+<text x="650" y="208" font-size="13" fill="#2A2A2A">Early: it collapses, partly</text>
+<text x="650" y="226" font-size="13" fill="#2A2A2A">recovers, then locks in long</text>
+<text x="650" y="244" font-size="13" fill="#2A2A2A">before training ends.</text>
+<text x="650" y="280" font-size="12" fill="#6B675F">same runs as notebook 2</text>
+</g>
+<line x1="894" y1="195" x2="924" y2="195" stroke="#9C978C" stroke-width="2" marker-end="url(#ar)"/>
+<g>
+<rect x="930" y="90" width="240" height="210" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="950" y="120" font-size="13" font-weight="700" fill="#6B675F">4 · AnalyzeExperts</text>
+<text x="950" y="150" font-size="17" font-weight="700" fill="#244A75">What does each</text>
+<text x="950" y="172" font-size="17" font-weight="700" fill="#244A75">expert learn?</text>
+<text x="950" y="208" font-size="13" fill="#2A2A2A">Early layers sort by word,</text>
+<text x="950" y="226" font-size="13" fill="#2A2A2A">late layers by context.</text>
+<text x="950" y="244" font-size="13" fill="#2A2A2A">Balancing sharpens both.</text>
+<text x="950" y="280" font-size="12" fill="#6B675F">inside trained models</text>
+</g>
+</svg>

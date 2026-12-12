@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 430" width="1100" height="430" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9C978C"/></marker></defs>
+<rect width="1100" height="430" fill="#FBFAF7"/>
+<text x="30" y="40" font-size="22" font-weight="700" fill="#2A2A2A">Why more experts can hurt even when every expert is on</text>
+<text x="30" y="64" font-size="14" fill="#6B675F">The same feed-forward, cut into 4 pieces. Each bar is the size of one piece's output.</text>
+<rect x="30" y="85" width="500" height="320" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="50" y="115" font-size="17" font-weight="700" fill="#23573A">Dense feed-forward: adds its parts</text>
+<g fill="#23573A" fill-opacity="0.8">
+<rect x="60" y="150" width="60" height="18" rx="3"/><rect x="60" y="180" width="60" height="18" rx="3"/>
+<rect x="60" y="210" width="60" height="18" rx="3"/><rect x="60" y="240" width="60" height="18" rx="3"/>
+</g>
+<text x="130" y="164" font-size="13" fill="#6B675F">part 1</text><text x="130" y="194" font-size="13" fill="#6B675F">part 2</text>
+<text x="130" y="224" font-size="13" fill="#6B675F">part 3</text><text x="130" y="254" font-size="13" fill="#6B675F">part 4</text>
+<text x="195" y="210" font-size="13" fill="#6B675F">sum</text>
+<line x1="270" y1="205" x2="300" y2="205" stroke="#9C978C" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="310" y="195" width="200" height="20" rx="3" fill="#23573A"/>
+<text x="310" y="240" font-size="13" fill="#2A2A2A">4 parts' worth</text>
+<text x="50" y="300" font-size="14" fill="#2A2A2A">output = 1 + 1 + 1 + 1. Every part counts in full,</text>
+<text x="50" y="322" font-size="14" fill="#2A2A2A">however many pieces you cut it into.</text>
+<rect x="570" y="85" width="500" height="320" rx="12" fill="#FFFFFF" stroke="#E4E1D9" stroke-width="1.2"/>
+<text x="590" y="115" font-size="17" font-weight="700" fill="#8A3A0E">MoE layer: averages its experts</text>
+<g fill="#8A3A0E" fill-opacity="0.8">
+<rect x="600" y="150" width="60" height="18" rx="3"/><rect x="600" y="180" width="60" height="18" rx="3"/>
+<rect x="600" y="210" width="60" height="18" rx="3"/><rect x="600" y="240" width="60" height="18" rx="3"/>
+</g>
+<text x="670" y="164" font-size="13" fill="#6B675F">× ¼</text><text x="670" y="194" font-size="13" fill="#6B675F">× ¼</text>
+<text x="670" y="224" font-size="13" fill="#6B675F">× ¼</text><text x="670" y="254" font-size="13" fill="#6B675F">× ¼</text>
+<text x="720" y="210" font-size="13" fill="#6B675F">router weights</text>
+<text x="720" y="226" font-size="13" fill="#6B675F">always sum to 1</text>
+<line x1="830" y1="205" x2="860" y2="205" stroke="#9C978C" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="870" y="195" width="50" height="20" rx="3" fill="#8A3A0E"/>
+<text x="870" y="240" font-size="13" fill="#2A2A2A">1 part's worth</text>
+<text x="590" y="300" font-size="14" fill="#2A2A2A">output = ¼ + ¼ + ¼ + ¼. Each expert counts 1/E,</text>
+<text x="590" y="322" font-size="14" fill="#2A2A2A">so with 16 experts the layer's output shrinks more.</text>
+<text x="590" y="370" font-size="12" fill="#6B675F">Sketch of the idea, not measured sizes. The notebook measures them.</text>
+</svg>

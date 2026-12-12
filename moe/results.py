@@ -26,8 +26,8 @@ from moe.dynamics import BLUE_RAMP, CATEGORICAL, MUTED, TEXT, TEXT_2, _label_end
 NAN = float("nan")
 KIND_COLORS = {"dense_full": TEXT, "moe": CATEGORICAL[0], "dense_active": CATEGORICAL[1],
                "pt_dense": TEXT, "pt_dense_reinit": MUTED, "pt_moe": CATEGORICAL[0]}
-KIND_LABELS = {"dense_full": "dense_full (same size)", "moe": "MoE 8 experts, k = 2",
-               "dense_active": "dense_active (same compute)"}
+KIND_LABELS = {"dense_full": "same-size dense", "moe": "MoE: 8 experts, k = 2",
+               "dense_active": "same-compute dense"}
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -278,7 +278,7 @@ def plot_size_study(table):
                        textcoords="offset points", ha="center", fontsize=9, color=TEXT)
     right.set_ylim(0, 1)
     right.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
-    _style(right, "Share of the gap the MoE recovers", None, "0% = dense_active, 100% = dense_full")
+    _style(right, "Share of the gap the MoE recovers", None, "0% = same-compute dense, 100% = same-size dense")
     right.grid(False, axis="x")
     fig.tight_layout()
     return fig
