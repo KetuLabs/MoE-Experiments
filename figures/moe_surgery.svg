@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1130 400" width="1130" height="400" font-family="Helvetica, Arial, sans-serif">
+<title>MoE surgery: a Transformer block's dense FFN is replaced by experts that partition its hidden units</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2A2A2A"/></marker></defs>
+<rect width="1130" height="400" fill="#FFFFFF"/>
+<text x="108" y="28" font-size="20" fill="#2A2A2A" text-anchor="middle" font-weight="700">Transformer block</text>
+<rect x="10" y="64" width="196" height="292" rx="10" fill="#F7F7F7" stroke="#BDBDBD" stroke-width="1.5" />
+<text x="134" y="380" font-size="18" fill="#6B6B6B" text-anchor="start" font-weight="400">× 8 blocks</text>
+<path d="M118 42V88" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="58" y="88" width="120" height="34" rx="5" fill="#FFF" stroke="#8A8A8A" stroke-width="1.5" />
+<text x="118" y="111" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="400">LayerNorm</text>
+<path d="M118 122V136" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="58" y="136" width="120" height="34" rx="5" fill="#FFF" stroke="#8A8A8A" stroke-width="1.5" />
+<text x="118" y="159" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="400">Attention</text>
+<path d="M118 170V184" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M118 208V224" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="58" y="224" width="120" height="34" rx="5" fill="#FFF" stroke="#8A8A8A" stroke-width="1.5" />
+<text x="118" y="247" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="400">LayerNorm</text>
+<path d="M118 258V272" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="58" y="272" width="120" height="36" rx="5" fill="#C9DBF0" stroke="#2F5F98" stroke-width="2.5" />
+<text x="118" y="297" font-size="20" fill="#2F5F98" text-anchor="middle" font-weight="700">FFN</text>
+<path d="M118 308V320" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M118 344V390" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M118 74H30V196H106" fill="none" stroke="#6B6B6B" stroke-width="1.5" marker-end="url(#a)" />
+<circle cx="118" cy="196" r="12" fill="#FFF" stroke="#2A2A2A" stroke-width="1.5"/>
+<path d="M112 196h12M118 190v12" fill="none" stroke="#2A2A2A" stroke-width="1.5"  />
+<path d="M118 214H30V332H106" fill="none" stroke="#6B6B6B" stroke-width="1.5" marker-end="url(#a)" />
+<circle cx="118" cy="332" r="12" fill="#FFF" stroke="#2A2A2A" stroke-width="1.5"/>
+<path d="M112 332h12M118 326v12" fill="none" stroke="#2A2A2A" stroke-width="1.5"  />
+<path d="M178 272L246 64M178 308L246 356" fill="none" stroke="#2F5F98" stroke-width="1.3"  stroke-dasharray="5 4"/>
+<rect x="246" y="64" width="208" height="292" rx="10" fill="#FFF" stroke="#2F5F98" stroke-width="1.3" />
+<text x="350" y="28" font-size="20" fill="#2F5F98" text-anchor="middle" font-weight="700">Dense FFN</text>
+<text x="264" y="214" font-size="22" fill="#2A2A2A" text-anchor="middle" font-weight="400" font-style="italic">x</text>
+<path d="M276 208H302" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="304" y="80" width="92" height="256" rx="0" fill="#C9DBF0" stroke="#2F5F98" stroke-width="2" />
+<text x="350" y="204" font-size="20" fill="#2F5F98" text-anchor="middle" font-weight="700"><tspan font-style="italic">H</tspan> = 256</text>
+<text x="350" y="228" font-size="15" fill="#2F5F98" text-anchor="middle" font-weight="400">hidden units</text>
+<path d="M396 208H422" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<text x="436" y="214" font-size="22" fill="#2A2A2A" text-anchor="middle" font-weight="400" font-style="italic">y</text>
+<path d="M466 201H534V191L558 208L534 225V215H466Z" fill="#2A2A2A"/>
+<text x="511" y="178" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="400">replaced by</text>
+<rect x="570" y="64" width="550" height="292" rx="10" fill="#FFF" stroke="#A8480F" stroke-width="1.3" />
+<text x="845" y="28" font-size="20" fill="#A8480F" text-anchor="middle" font-weight="700">MoE layer</text>
+<text x="587" y="214" font-size="22" fill="#2A2A2A" text-anchor="middle" font-weight="400" font-style="italic">x</text>
+<path d="M599 208H620" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="622" y="178" width="80" height="60" rx="5" fill="#FFF" stroke="#A8480F" stroke-width="1.5" />
+<text x="662" y="203" font-size="20" fill="#2A2A2A" text-anchor="middle" font-weight="400">Router</text>
+<text x="662" y="227" font-size="19" fill="#2A2A2A" text-anchor="middle" font-weight="400"><tspan font-style="italic">W</tspan><tspan font-size="14" dy="5">g</tspan></text>
+<path d="M702 208H722" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<rect x="724" y="178" width="72" height="60" rx="5" fill="#FFF" stroke="#A8480F" stroke-width="1.5" />
+<text x="760" y="203" font-size="20" fill="#2A2A2A" text-anchor="middle" font-weight="400">Top-<tspan font-style="italic">k</tspan></text>
+<text x="760" y="227" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="400"><tspan font-style="italic">k</tspan> = 2</text>
+<rect x="862" y="80" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="101" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">1</tspan></text>
+<rect x="862" y="112" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="133" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">2</tspan></text>
+<rect x="862" y="144" width="86" height="32" rx="0" fill="#EC8F57" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="165" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="700">FFN<tspan font-size="13" dy="4">3</tspan></text>
+<rect x="862" y="176" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="197" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">4</tspan></text>
+<rect x="862" y="208" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="229" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">5</tspan></text>
+<rect x="862" y="240" width="86" height="32" rx="0" fill="#EC8F57" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="261" font-size="18" fill="#2A2A2A" text-anchor="middle" font-weight="700">FFN<tspan font-size="13" dy="4">6</tspan></text>
+<rect x="862" y="272" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="293" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">7</tspan></text>
+<rect x="862" y="304" width="86" height="32" rx="0" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="905.0" y="325" font-size="18" fill="#8D6A56" text-anchor="middle" font-weight="400">FFN<tspan font-size="13" dy="4">8</tspan></text>
+<path d="M796 202L860 160" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M796 214L860 256" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M948 160L1022 198" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<path d="M948 256L1022 218" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<text x="996" y="165" font-size="21" fill="#2A2A2A" text-anchor="middle" font-weight="400"><tspan font-style="italic">g</tspan><tspan font-size="14" dy="5">1</tspan></text>
+<text x="996" y="266" font-size="21" fill="#2A2A2A" text-anchor="middle" font-weight="400"><tspan font-style="italic">g</tspan><tspan font-size="14" dy="5">2</tspan></text>
+<circle cx="1034" cy="208" r="16" fill="#FFF" stroke="#2A2A2A" stroke-width="1.8"/>
+<text x="1034" y="215" font-size="20" fill="#2A2A2A" text-anchor="middle" font-weight="700">Σ</text>
+<path d="M1050 208H1084" fill="none" stroke="#2A2A2A" stroke-width="1.8" marker-end="url(#a)" />
+<text x="1100" y="214" font-size="22" fill="#2A2A2A" text-anchor="middle" font-weight="400" font-style="italic">y</text>
+<path d="M954 81h7v30h-7" fill="none" stroke="#A8480F" stroke-width="1.5"  />
+<text x="968" y="103" font-size="20" fill="#A8480F" text-anchor="start" font-weight="700"><tspan font-style="italic">w</tspan> =</text>
+<text x="1016" y="91" font-size="20" fill="#A8480F" text-anchor="middle" font-weight="700" font-style="italic">H</text>
+<text x="1016" y="116" font-size="20" fill="#A8480F" text-anchor="middle" font-weight="700" font-style="italic">E</text>
+<path d="M1005 96h22" fill="none" stroke="#A8480F" stroke-width="1.8"  />
+<text x="1033" y="103" font-size="20" fill="#A8480F" text-anchor="start" font-weight="700">= 32</text>
+<text x="905.0" y="380" font-size="18" fill="#A8480F" text-anchor="middle" font-weight="400"><tspan font-style="italic">E</tspan> = 8 experts, <tspan font-style="italic">E</tspan> × <tspan font-style="italic">w</tspan> = <tspan font-style="italic">H</tspan></text>
+<rect x="590" y="291" width="24" height="18" rx="2" fill="#EC8F57" stroke="#A8480F" stroke-width="1.2" />
+<text x="623" y="306" font-size="18" fill="#2A2A2A" text-anchor="start" font-weight="400">Selected for this token</text>
+<rect x="590" y="319" width="24" height="18" rx="2" fill="#FCEEE5" stroke="#A8480F" stroke-width="1.2" />
+<text x="623" y="334" font-size="18" fill="#2A2A2A" text-anchor="start" font-weight="400">Not used</text>
+</svg>
