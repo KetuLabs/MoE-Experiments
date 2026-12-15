@@ -34,16 +34,159 @@ def tokenize_function(batch, tokenizer, max_length):
 
 def tokenized_meta(dataset_name, tokenizer_name, max_length):
     """What a tokenized cache must have been built with to be used by a run."""
-    return {"format": FORMAT, "dataset": dataset_name, "tokenizer": tokenizer_name,
+    meta = {"format": FORMAT, "dataset": dataset_name, "tokenizer": tokenizer_name,
             "max_length": max_length, "split_seed": SPLIT_SEED}
+    if local_name(dataset_name) is not None:
+        meta.update(local_format=LOCAL_FORMAT, tokens_per_epoch=TOKENS_PER_EPOCH)
+    return meta
+
+
+# Local corpora: "local:<name>" trains on data/<name>.txt (moe/data.py downloads them), "local:mixed"
+# on all of MIXED at once. Unlike the TinyStories path, documents are never truncated: each document
+# + EOS is cut into max_length-token rows, so a long Wikipedia page or Python file is trained on in
+# full. Every row is an independent sequence (no context carries over from the row before).
+LOCAL_PREFIX = "local:"
+LOCAL_FORMAT = 1
+# Training tokens per epoch: those of the TinyStories reference run (320,000 random stories,
+# runs/pt_moe_8-8-8-8-8-8-8-8_k2_lr0.001_bs64_n320000_s0: 312,760,700 tokens over 5 epochs), so every
+# domain trains on the same amount. A corpus with fewer training tokens (GSM8K, ~1M) uses all of them.
+TOKENS_PER_EPOCH = 62_552_140
+# "local:mixed": every corpus gives TOKENS_PER_EPOCH / len(MIXED) tokens. Large corpora give a random
+# subset, small ones are repeated (each pass in a fresh order) until they fill their share.
+MIXED = ("TinyStories", "simple_wiki", "python", "gsm8k", "gujarati_wiki")
+
+
+def local_name(dataset_name):
+    """"python" for "local:python", None for a Hugging Face dataset."""
+    return dataset_name[len(LOCAL_PREFIX):] if dataset_name.startswith(LOCAL_PREFIX) else None
+
+
+def split_documents(name):
+    """(training documents, held-out documents) of one corpus.
+
+    The held-out documents are the first HELD_OUT of data/<name>.txt (the ones AnalyzeExperts.ipynb
+    and moe.routing analyze); TinyStories' are the first HELD_OUT of TinyStories-valid.txt.
+    """
+    from itertools import islice
+
+    from moe.data import HELD_OUT, documents
+
+    if name == "TinyStories":
+        return list(documents("TinyStories-train")), list(islice(documents("TinyStories-valid"), HELD_OUT))
+    docs = list(documents(name))
+    return docs[HELD_OUT:], docs[:HELD_OUT]
+
+
+def document_rows(docs, tokenizer, max_length, batch=1_000):
+    """Yield, for each document in order, its rows: document + EOS cut into max_length-token pieces."""
+    import numpy as np
+    from transformers import logging as tf_logging
+
+    verbosity = tf_logging.get_verbosity()
+    tf_logging.set_verbosity_error()  # "sequence longer than the model's maximum": expected, we cut it below
+    try:
+        for start in range(0, len(docs), batch):
+            for ids in tokenizer(docs[start:start + batch])["input_ids"]:
+                ids = np.asarray(ids + [tokenizer.eos_token_id], dtype=np.int32)
+                yield [ids[i:i + max_length] for i in range(0, len(ids), max_length)]
+    finally:
+        tf_logging.set_verbosity(verbosity)
+
+
+def take_tokens(docs, tokenizer, max_length, budget, seed, repeat=False):
+    """Rows from whole documents in a random order until they hold `budget` tokens.
+
+    Documents are taken whole, except the last, which stops at the row that reaches the budget.
+    repeat=False: stop after one pass even if the budget isn't reached. repeat=True: go round again in
+    a fresh order (the tokenized rows are kept, so this is only for corpora that fit in memory).
+    """
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    rows, tokens, seen = [], 0, []
+    for doc_rows in document_rows([docs[i] for i in rng.permutation(len(docs))], tokenizer, max_length):
+        if repeat:
+            seen.append(doc_rows)
+        for row in doc_rows:
+            rows.append(row)
+            tokens += len(row)
+            if tokens >= budget:
+                return rows
+    while repeat and seen:
+        for i in rng.permutation(len(seen)):
+            for row in seen[i]:
+                rows.append(row)
+                tokens += len(row)
+                if tokens >= budget:
+                    return rows
+    return rows
+
+
+def rows_dataset(rows):
+    """A datasets.Dataset with one `input_ids` row per array, built without Python lists of ints."""
+    import numpy as np
+    import pyarrow as pa
+    from datasets import Dataset
+
+    offsets = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum([len(row) for row in rows], out=offsets[1:])
+    flat = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int32)
+    return Dataset.from_dict({"input_ids": pa.LargeListArray.from_arrays(pa.array(offsets), pa.array(flat))})
+
+
+def held_out_rows(held, tokenizer, max_length):
+    """(valid rows, test rows): the held-out documents halved at random with SPLIT_SEED, every row kept."""
+    import numpy as np
+
+    order = np.random.default_rng(SPLIT_SEED).permutation(len(held))
+    halves = order[:len(held) // 2], order[len(held) // 2:]
+    return [[row for doc_rows in document_rows([held[i] for i in half], tokenizer, max_length) for row in doc_rows]
+            for half in halves]
+
+
+def tokenize_local(dataset_name, tokenizer, max_length, tokenized_path):
+    """Build the train/valid/test splits of "local:<name>" and save them like tokenize_and_save does.
+
+    train: TOKENS_PER_EPOCH tokens of the corpus's training documents (all of them if it has fewer),
+    chosen with SPLIT_SEED; run.py's train_size can subsample it further, but the domain configs leave
+    it at None. valid/test: every row of half the held-out documents each (for "mixed", those of every
+    corpus together).
+    """
+    name = local_name(dataset_name)
+    corpora = MIXED if name == "mixed" else (name,)
+    splits = {"train": [], "valid": [], "test": []}
+    sources = {}
+    for index, corpus in enumerate(corpora):
+        train_docs, held = split_documents(corpus)
+        budget = TOKENS_PER_EPOCH // len(corpora)
+        rows = take_tokens(train_docs, tokenizer, max_length, budget, SPLIT_SEED + index, repeat=name == "mixed")
+        valid, test = held_out_rows(held, tokenizer, max_length)
+        splits["train"] += rows
+        splits["valid"] += valid
+        splits["test"] += test
+        sources[corpus] = {"train_documents": len(train_docs), "train_rows": len(rows),
+                           "train_tokens": int(sum(len(row) for row in rows)),
+                           "valid_rows": len(valid), "test_rows": len(test)}
+        print(f"  {corpus}: {sources[corpus]}", flush=True)
+    tokenized = {split: rows_dataset(rows) for split, rows in splits.items()}
+    DatasetDict(tokenized).save_to_disk(tokenized_path)
+    meta = tokenized_meta(dataset_name, tokenizer.name_or_path, max_length)
+    meta["sizes"] = {split: len(rows) for split, rows in splits.items()}
+    meta["tokens"] = {split: int(sum(len(row) for row in rows)) for split, rows in splits.items()}
+    meta["sources"] = sources
+    with open(os.path.join(tokenized_path, META_FILE), "w") as f:
+        json.dump(meta, f, indent=2)
 
 
 def tokenize_and_save(dataset_name, tokenizer, max_length, tokenized_path, num_proc=1):
     """Tokenize the whole dataset once and save train/valid/test to disk.
     - The validation split is halved into valid and test, always with SPLIT_SEED, so every run
       (any seed) is scored on the same stories.
+    - "local:<name>" reads the corpora in data/ instead (see tokenize_local).
     num_proc: processes for tokenization (match the CPUs the job has)
     """
+    if local_name(dataset_name) is not None:
+        return tokenize_local(dataset_name, tokenizer, max_length, tokenized_path)
     dataset = load_dataset(dataset_name)
     other_datasets = dataset["validation"].train_test_split(test_size=0.5, seed=SPLIT_SEED)
 
