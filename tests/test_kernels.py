@@ -15,6 +15,13 @@ def _relative(actual, expected):
 class TritonTrainingKernels(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(20)
+        # The PyTorch references must run in full FP32. Another suite in the same process
+        # (runner.setup_cuda) may have switched TF32 on, which would loosen them past these tolerances.
+        self._tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+
+    def tearDown(self):
+        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = self._tf32
 
     def test_vocab_loss_and_tied_weight_gradient(self):
         from moe.kernels.loss import linear_cross_entropy
@@ -86,7 +93,10 @@ class TritonTrainingKernels(unittest.TestCase):
         previous = triton_moe.PRECISION
         triton_moe.PRECISION = precision
         try:
-            for experts, tokens, width, hidden in ((2, 19, 64, 128), (4, 173, 37, 59), (8, 4_096, 64, 128)):
+            # The last two are partitioned experts as replace_mlps builds them from TinyStories-1M's
+            # 256-wide MLP: 8 experts of width 32, and 32 experts of width 8 (narrower than a tile).
+            for experts, tokens, width, hidden in ((2, 19, 64, 128), (4, 173, 37, 59), (8, 4_096, 64, 128),
+                                                   (8, 4_096, 64, 32), (32, 1_000, 64, 8)):
                 with self.subTest(precision=precision, experts=experts):
                     reference = Mixture(width, width, experts, k=2, hidden_dim=hidden).cuda()
                     if experts == 4:
@@ -102,21 +112,26 @@ class TritonTrainingKernels(unittest.TestCase):
                     expected.backward(grad)
                     check(actual, expected, "activation")
                     check(x.grad, ref_x.grad, "activation")
-                    for param, ref in zip(optimized.parameters(), reference.parameters()):
-                        check(param.grad, ref.grad if ref.grad is not None else torch.zeros_like(ref), "parameter")
+                    for (name, param), ref in zip(optimized.named_parameters(), reference.parameters()):
+                        kind = "gate_bias" if name == "router.gate.bias" else "parameter"
+                        check(param.grad, ref.grad if ref.grad is not None else torch.zeros_like(ref), kind)
         finally:
             triton_moe.PRECISION = previous
 
     def test_routed_experts_match_reference_in_fp32(self):
-        tolerances = {"activation": dict(atol=1e-5, rtol=1e-5), "parameter": dict(atol=2e-4, rtol=1e-4)}
+        parameter = dict(atol=2e-4, rtol=1e-4)
+        tolerances = {"activation": dict(atol=1e-5, rtol=1e-5), "parameter": parameter, "gate_bias": parameter}
         self._compare_experts("tf32x3", lambda got, want, kind: torch.testing.assert_close(
             got, want, **tolerances[kind]))
 
     def test_routed_experts_bf16_error(self):
         # With k=2 each token's two selected-logit gradients are equal and opposite, so the
         # gate-bias gradient is a sum of near-cancelling terms; BF16 rounding shows most there.
+        # With 2 experts (both always chosen) it is ~100x smaller than the other gradients, and
+        # the ~0.3% rounding of the expert outputs becomes a few percent of it.
+        tolerances = {"activation": 1e-2, "parameter": 2e-2, "gate_bias": 5e-2}
         self._compare_experts("bf16", lambda got, want, kind: self.assertLess(
-            _relative(got, want), 1e-2 if kind == "activation" else 2e-2))
+            _relative(got, want), tolerances[kind]))
 
     def test_attention_outputs_and_qkv_gradients(self):
         from moe.kernels.attention import causal_attention

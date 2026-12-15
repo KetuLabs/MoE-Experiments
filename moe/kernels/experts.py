@@ -1,14 +1,10 @@
 """Fused sparse-expert forward and backward for GPT-Neo MoE layers.
 
-OUT OF DATE: these kernels implement the old expert (Linear -> GELU -> LayerNorm -> Linear).
-moe.model.Expert is now Linear -> GELU (tanh) -> Linear, so routed_experts refuses to run
-until the kernels are updated. The router kernel (route) is unaffected.
-
-Routes (token, slot) are sorted by expert. One kernel per tile of routes gathers the
-token rows and runs up projection -> GELU -> LayerNorm -> down projection without
-leaving registers. The backward recomputes the hidden activations instead of storing
-them, and derives the LayerNorm and down-projection parameter gradients from one
-reduction per expert.
+The experts match moe.model.Expert: Linear -> GELU (tanh approximation) -> Linear, the same
+structure as GPT-Neo's dense MLP. Routes (token, slot) are sorted by expert. One kernel per tile
+of routes gathers the token rows and runs up projection -> GELU -> down projection without
+leaving registers. The backward recomputes the hidden activations instead of storing them in
+the forward, and derives each expert's parameter gradients from one reduction per expert.
 
 Shapes: N tokens, k slots, R = N * k routes, E experts, C input width,
 H hidden width, D output width.
@@ -96,35 +92,38 @@ def _tile_rows(offsets, tile, E: tl.constexpr, EB: tl.constexpr, BM: tl.constexp
 
 
 @triton.jit
-def _hidden(xs, expert, w_up, b_up, c, h, C: tl.constexpr, H: tl.constexpr,
-            eps: tl.constexpr, precision: tl.constexpr):
-    """Up projection, GELU, and LayerNorm statistics for one tile of rows."""
+def _gelu_tanh(z):
+    """GELU with the tanh approximation (transformers' gelu_new) and its slope d gelu / d z."""
+    z3 = z * z * z
+    t = libdevice.tanh(0.7978845608028654 * (z + 0.044715 * z3))
+    slope = 0.5 * (1.0 + t) + 0.5 * z * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 0.134145 * z * z)
+    return 0.5 * z * (1.0 + t), slope
+
+
+@triton.jit
+def _hidden(xs, expert, w_up, b_up, c, h, C: tl.constexpr, H: tl.constexpr, precision: tl.constexpr):
+    """Up projection and GELU for one tile of rows. Returns (pre-activation, activation, up weight)."""
     hm = h < H
     w1 = tl.load(w_up + expert * H * C + h[:, None] * C + c[None, :],
                  hm[:, None] & (c[None, :] < C), 0.0)
     z = _mm(xs, tl.trans(w1), None, precision)
     z += tl.load(b_up + expert * H + h, hm, 0.0)[None, :]
-    a = tl.where(hm[None, :], z * 0.5 * (1.0 + libdevice.erf(z * 0.7071067811865476)), 0.0)
-    centered = tl.where(hm[None, :], a - (tl.sum(a, 1) / H)[:, None], 0.0)
-    inv = tl.rsqrt(tl.sum(centered * centered, 1) / H + eps)
-    return z, centered * inv[:, None], inv, w1
+    a, _ = _gelu_tanh(z)
+    return z, tl.where(hm[None, :], a, 0.0), w1
 
 
 @triton.jit
-def _experts_forward(x, order, offsets, w_up, b_up, gamma, beta, w_down, b_down, y,
+def _experts_forward(x, order, offsets, w_up, b_up, w_down, b_down, y,
                      k: tl.constexpr, C: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
                      CB: tl.constexpr, HB: tl.constexpr, DB: tl.constexpr,
-                     E: tl.constexpr, EB: tl.constexpr, BM: tl.constexpr,
-                     eps: tl.constexpr, precision: tl.constexpr):
+                     E: tl.constexpr, EB: tl.constexpr, BM: tl.constexpr, precision: tl.constexpr):
     expert, rows, valid = _tile_rows(offsets, tl.program_id(0), E, EB, BM)
     if expert < E:
         c, h, d = tl.arange(0, CB), tl.arange(0, HB), tl.arange(0, DB)
         hm, dm = h < H, d < D
         route = tl.load(order + rows, valid, 0)
         xs = tl.load(x + (route // k)[:, None] * C + c[None, :], valid[:, None] & (c[None, :] < C), 0.0)
-        _, n, _, _ = _hidden(xs, expert, w_up, b_up, c, h, C, H, eps, precision)
-        hidden = n * tl.load(gamma + expert * H + h, hm, 0.0)[None, :]
-        hidden += tl.load(beta + expert * H + h, hm, 0.0)[None, :]
+        _, hidden, _ = _hidden(xs, expert, w_up, b_up, c, h, C, H, precision)
         w2 = tl.load(w_down + expert * D * H + d[:, None] * H + h[None, :], dm[:, None] & hm[None, :], 0.0)
         out = _mm(hidden, tl.trans(w2), None, precision)
         out += tl.load(b_down + expert * D + d, dm, 0.0)[None, :]
@@ -132,12 +131,12 @@ def _experts_forward(x, order, offsets, w_up, b_up, gamma, beta, w_down, b_down,
 
 
 @triton.jit
-def _experts_backward_rows(x, weights, order, offsets, w_up, b_up, gamma, w_down, y, grad,
-                           d_weights, dx_routes, normed, dz,
+def _experts_backward_rows(x, weights, order, offsets, w_up, b_up, w_down, y, grad,
+                           d_weights, dx_routes, activations, dz,
                            k: tl.constexpr, C: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
                            CB: tl.constexpr, HB: tl.constexpr, DB: tl.constexpr,
                            E: tl.constexpr, EB: tl.constexpr, BM: tl.constexpr,
-                           eps: tl.constexpr, precision: tl.constexpr, need_dx: tl.constexpr):
+                           precision: tl.constexpr, need_dx: tl.constexpr):
     expert, rows, valid = _tile_rows(offsets, tl.program_id(0), E, EB, BM)
     if expert < E:
         c, h, d = tl.arange(0, CB), tl.arange(0, HB), tl.arange(0, DB)
@@ -145,7 +144,7 @@ def _experts_backward_rows(x, weights, order, offsets, w_up, b_up, gamma, w_down
         route = tl.load(order + rows, valid, 0)
         token = route // k
         xs = tl.load(x + token[:, None] * C + c[None, :], valid[:, None] & (c[None, :] < C), 0.0)
-        z, n, inv, w1 = _hidden(xs, expert, w_up, b_up, c, h, C, H, eps, precision)
+        z, a, w1 = _hidden(xs, expert, w_up, b_up, c, h, C, H, precision)
 
         # Combine step: out[token] = sum over slots of weight * y.
         out_mask = valid[:, None] & dm[None, :]
@@ -155,14 +154,11 @@ def _experts_backward_rows(x, weights, order, offsets, w_up, b_up, gamma, w_down
         dy = upstream * tl.load(weights + route, valid, 0.0)[:, None]
 
         w2 = tl.load(w_down + expert * D * H + d[:, None] * H + h[None, :], dm[:, None] & hm[None, :], 0.0)
-        dn = _mm(dy, w2, None, precision) * tl.load(gamma + expert * H + h, hm, 0.0)[None, :]
-        da = dn - (tl.sum(dn, 1) / H)[:, None] - n * (tl.sum(dn * n, 1) / H)[:, None]
-        slope = 0.5 * (1.0 + libdevice.erf(z * 0.7071067811865476))
-        slope += z * 0.3989422804014327 * tl.exp(-0.5 * z * z)
-        dz_tile = tl.where(hm[None, :], da * inv[:, None] * slope, 0.0)
+        _, slope = _gelu_tanh(z)
+        dz_tile = tl.where(hm[None, :], _mm(dy, w2, None, precision) * slope, 0.0)
 
         hidden_mask = valid[:, None] & hm[None, :]
-        tl.store(normed + rows[:, None] * H + h[None, :], n, hidden_mask)
+        tl.store(activations + rows[:, None] * H + h[None, :], a, hidden_mask)
         tl.store(dz + rows[:, None] * H + h[None, :], dz_tile, hidden_mask)
         if need_dx:
             dx = _mm(dz_tile, w1, None, precision)
@@ -170,13 +166,13 @@ def _experts_backward_rows(x, weights, order, offsets, w_up, b_up, gamma, w_down
 
 
 @triton.jit
-def _experts_backward_params(x, weights, order, offsets, grad, normed, dz,
-                             part_up, part_bias_up, part_m, part_bias_down,
+def _experts_backward_params(x, weights, order, offsets, grad, activations, dz,
+                             part_up, part_bias_up, part_down, part_bias_down,
                              k: tl.constexpr, C: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
                              CB: tl.constexpr, HB: tl.constexpr, DB: tl.constexpr,
                              E: tl.constexpr, splits: tl.constexpr, BM: tl.constexpr,
                              precision: tl.constexpr):
-    """Per-expert row reductions, split over rows: dz^T x and dy^T normed."""
+    """Per-expert row reductions, split over rows: dz^T x (up weight) and dy^T a (down weight)."""
     expert, split, which = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     start = tl.load(offsets + expert)
     end = tl.load(offsets + expert + 1)
@@ -199,7 +195,7 @@ def _experts_backward_params(x, weights, order, offsets, grad, normed, dz,
         tl.store(part_up + slot * HB * CB + h[:, None] * CB + c[None, :], acc_up)
         tl.store(part_bias_up + slot * HB + h, bias_up_sum)
     else:
-        acc_m = tl.zeros((DB, HB), tl.float32)
+        acc_down = tl.zeros((DB, HB), tl.float32)
         bias_down_sum = tl.zeros((DB,), tl.float32)
         for i in range(per_split):
             rows = first + i * BM + tl.arange(0, BM)
@@ -207,44 +203,37 @@ def _experts_backward_params(x, weights, order, offsets, grad, normed, dz,
             route = tl.load(order + rows, valid, 0)
             dy = tl.load(grad + (route // k)[:, None] * D + d[None, :], valid[:, None] & dm[None, :], 0.0)
             dy *= tl.load(weights + route, valid, 0.0)[:, None]
-            n = tl.load(normed + rows[:, None] * H + h[None, :], valid[:, None] & hm[None, :], 0.0)
-            acc_m = _mm(tl.trans(dy), n, acc_m, precision)
+            a = tl.load(activations + rows[:, None] * H + h[None, :], valid[:, None] & hm[None, :], 0.0)
+            acc_down = _mm(tl.trans(dy), a, acc_down, precision)
             bias_down_sum += tl.sum(dy, 0)
-        tl.store(part_m + slot * DB * HB + d[:, None] * HB + h[None, :], acc_m)
+        tl.store(part_down + slot * DB * HB + d[:, None] * HB + h[None, :], acc_down)
         tl.store(part_bias_down + slot * DB + d, bias_down_sum)
 
 
 @triton.jit
-def _experts_finalize(part_up, part_bias_up, part_m, part_bias_down, gamma, beta, w_down,
-                      d_up, d_bias_up, d_gamma, d_beta, d_down, d_bias_down,
+def _experts_finalize(part_up, part_bias_up, part_down, part_bias_down,
+                      d_up, d_bias_up, d_down, d_bias_down,
                       C: tl.constexpr, H: tl.constexpr, D: tl.constexpr,
                       CB: tl.constexpr, HB: tl.constexpr, DB: tl.constexpr,
                       E: tl.constexpr, splits: tl.constexpr, HT: tl.constexpr):
-    """Sum the splits. With M = dy^T normed and b = sum(dy):
-    dW_down = M * gamma + b beta^T,  d_gamma = colsum(W_down * M),  d_beta = b W_down."""
+    """Sum the splits into each expert's weight and bias gradients."""
     expert, part = tl.program_id(0), tl.program_id(1)
     h = part * HT + tl.arange(0, HT)
     c, d = tl.arange(0, CB), tl.arange(0, DB)
     hm, dm, cm = h < H, d < D, c < C
     up = tl.zeros((HT, CB), tl.float32)
     bias_up = tl.zeros((HT,), tl.float32)
-    m = tl.zeros((DB, HT), tl.float32)
+    down = tl.zeros((DB, HT), tl.float32)
     bias_down = tl.zeros((DB,), tl.float32)
     for s in tl.static_range(splits):
         slot = s * E + expert
         up += tl.load(part_up + slot * HB * CB + h[:, None] * CB + c[None, :])
         bias_up += tl.load(part_bias_up + slot * HB + h)
-        m += tl.load(part_m + slot * DB * HB + d[:, None] * HB + h[None, :])
+        down += tl.load(part_down + slot * DB * HB + d[:, None] * HB + h[None, :])
         bias_down += tl.load(part_bias_down + slot * DB + d)
     tl.store(d_up + expert * H * C + h[:, None] * C + c[None, :], up, hm[:, None] & cm[None, :])
     tl.store(d_bias_up + expert * H + h, bias_up, hm)
-    g = tl.load(gamma + expert * H + h, hm, 0.0)
-    b = tl.load(beta + expert * H + h, hm, 0.0)
-    w2 = tl.load(w_down + expert * D * H + d[:, None] * H + h[None, :], dm[:, None] & hm[None, :], 0.0)
-    tl.store(d_down + expert * D * H + d[:, None] * H + h[None, :],
-             m * g[None, :] + bias_down[:, None] * b[None, :], dm[:, None] & hm[None, :])
-    tl.store(d_gamma + expert * H + h, tl.sum(w2 * m, 0), hm)
-    tl.store(d_beta + expert * H + h, tl.sum(w2 * bias_down[:, None], 0), hm)
+    tl.store(d_down + expert * D * H + d[:, None] * H + h[None, :], down, dm[:, None] & hm[None, :])
     if part == 0:
         tl.store(d_bias_down + expert * D + d, bias_down, dm)
 
@@ -275,25 +264,31 @@ def _sum_by_token(src, weights, tokens, k, width):
     return out
 
 
+def _block(n):
+    """Padded tile width: a power of two, and at least 16 (the smallest tl.dot dimension).
+    Partitioned experts can be narrow, e.g. 256 / 32 experts = 8 hidden units."""
+    return max(16, triton.next_power_of_2(n))
+
+
 class _Experts(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, weights, order, offsets, k, w_up, b_up, gamma, beta, w_down, b_down, eps):
+    def forward(ctx, x, weights, order, offsets, k, w_up, b_up, w_down, b_down):
         tokens, width = x.shape
         num_experts, hidden, _ = w_up.shape
         out_width = w_down.shape[1]
-        dims = (k, width, hidden, out_width, *map(triton.next_power_of_2, (width, hidden, out_width)))
+        dims = (k, width, hidden, out_width, *map(_block, (width, hidden, out_width)))
         routed = x.new_empty((order.numel(), out_width))
         tiles = triton.cdiv(order.numel(), BLOCK_ROWS) + num_experts
-        _experts_forward[(tiles,)](x, order, offsets, w_up, b_up, gamma, beta, w_down, b_down, routed,
+        _experts_forward[(tiles,)](x, order, offsets, w_up, b_up, w_down, b_down, routed,
                                    *dims, num_experts, triton.next_power_of_2(num_experts), BLOCK_ROWS,
-                                   eps, PRECISION, num_warps=WARPS)
-        ctx.save_for_backward(x, weights, order, offsets, w_up, b_up, gamma, beta, w_down, routed)
-        ctx.dims, ctx.eps, ctx.precision = dims, eps, PRECISION
+                                   PRECISION, num_warps=WARPS)
+        ctx.save_for_backward(x, weights, order, offsets, w_up, b_up, w_down, routed)
+        ctx.dims, ctx.precision = dims, PRECISION
         return _sum_by_token(routed, weights, tokens, k, out_width)
 
     @staticmethod
     def backward(ctx, grad):
-        x, weights, order, offsets, w_up, b_up, gamma, beta, w_down, routed = ctx.saved_tensors
+        x, weights, order, offsets, w_up, b_up, w_down, routed = ctx.saved_tensors
         dims, precision = ctx.dims, ctx.precision
         k, width, hidden, out_width, cb, hb, db = dims
         grad = grad.contiguous()
@@ -302,56 +297,59 @@ class _Experts(torch.autograd.Function):
         need_dx = ctx.needs_input_grad[0]
         d_weights = weights.new_empty(routes)
         dx_routes = x.new_empty((routes, width)) if need_dx else x.new_empty(1)
-        normed = x.new_empty((routes, hidden))
-        dz = torch.empty_like(normed)
+        activations = x.new_empty((routes, hidden))
+        dz = torch.empty_like(activations)
         tiles = triton.cdiv(routes, BLOCK_ROWS) + num_experts
         eb = triton.next_power_of_2(num_experts)
-        _experts_backward_rows[(tiles,)](x, weights, order, offsets, w_up, b_up, gamma, w_down, routed, grad,
-                                         d_weights, dx_routes, normed, dz, *dims, num_experts, eb,
-                                         BLOCK_ROWS, ctx.eps, precision, need_dx, num_warps=WARPS)
+        _experts_backward_rows[(tiles,)](x, weights, order, offsets, w_up, b_up, w_down, routed, grad,
+                                         d_weights, dx_routes, activations, dz, *dims, num_experts, eb,
+                                         BLOCK_ROWS, precision, need_dx, num_warps=WARPS)
 
         part_up = x.new_empty((SPLITS, num_experts, hb, cb))
         part_bias_up = x.new_empty((SPLITS, num_experts, hb))
-        part_m = x.new_empty((SPLITS, num_experts, db, hb))
+        part_down = x.new_empty((SPLITS, num_experts, db, hb))
         part_bias_down = x.new_empty((SPLITS, num_experts, db))
         _experts_backward_params[(num_experts, SPLITS, 2)](
-            x, weights, order, offsets, grad, normed, dz, part_up, part_bias_up, part_m, part_bias_down,
+            x, weights, order, offsets, grad, activations, dz, part_up, part_bias_up, part_down, part_bias_down,
             *dims, num_experts, SPLITS, PARAM_ROWS, precision, num_warps=4,
         )
         d_up, d_down = torch.empty_like(w_up), torch.empty_like(w_down)
-        d_bias_up, d_gamma, d_beta = (torch.empty_like(b_up) for _ in range(3))
+        d_bias_up = torch.empty_like(b_up)
         d_bias_down = x.new_empty((num_experts, out_width))
         part = min(32, hb)
         _experts_finalize[(num_experts, hb // part)](
-            part_up, part_bias_up, part_m, part_bias_down, gamma, beta, w_down,
-            d_up, d_bias_up, d_gamma, d_beta, d_down, d_bias_down,
+            part_up, part_bias_up, part_down, part_bias_down, d_up, d_bias_up, d_down, d_bias_down,
             width, hidden, out_width, cb, hb, db, num_experts, SPLITS, part,
         )
         dx = _sum_by_token(dx_routes, None, x.shape[0], k, width) if need_dx else None
-        return (dx, d_weights.view_as(weights), None, None, None,
-                d_up, d_bias_up, d_gamma, d_beta, d_down, d_bias_down, None)
+        return dx, d_weights.view_as(weights), None, None, None, d_up, d_bias_up, d_down, d_bias_down
+
+
+def _is_supported(expert):
+    """The kernels compute moe.model.Expert: Linear -> GELU (tanh approximation) -> Linear."""
+    layers = expert.network
+    return (len(layers) == 3 and isinstance(layers[0], torch.nn.Linear)
+            and isinstance(layers[1], torch.nn.GELU) and layers[1].approximate == "tanh"
+            and isinstance(layers[2], torch.nn.Linear))
 
 
 def routed_experts(x, choices, weights, experts):
     """Run each token through its k chosen experts and return the weighted sum."""
-    if len(experts[0].network) != 4 or not isinstance(experts[0].network[2], torch.nn.LayerNorm):
-        # The kernels compute exact GELU -> LayerNorm; moe.model.Expert is now Linear -> tanh GELU -> Linear.
+    if not _is_supported(experts[0]):
         raise NotImplementedError(
-            "The Triton expert kernel still implements the old Linear -> GELU -> LayerNorm -> Linear "
-            "expert and does not match moe.model.Expert. Use the PyTorch experts instead "
-            '("triton_experts": false in run.py configs, or the non-Triton backend in the notebook trainers).'
+            "The Triton expert kernel computes Linear -> GELU (tanh) -> Linear experts and does not "
+            "match these experts. Use the PyTorch experts instead (\"triton_experts\": false)."
         )
     flat = x.reshape(-1, x.shape[-1]).contiguous()
     k = choices.shape[-1]
     order, offsets = _pack(choices.contiguous(), len(experts))
-    up, norm, down = zip(*((e.network[0], e.network[2], e.network[3]) for e in experts))
+    up, down = zip(*((e.network[0], e.network[2]) for e in experts))
 
     def stack(layers, name):
         return torch.stack([getattr(layer, name) for layer in layers])
 
     out = _Experts.apply(flat, weights.reshape(-1).contiguous(), order, offsets, k,
-                         stack(up, "weight"), stack(up, "bias"), stack(norm, "weight"),
-                         stack(norm, "bias"), stack(down, "weight"), stack(down, "bias"), norm[0].eps)
+                         stack(up, "weight"), stack(up, "bias"), stack(down, "weight"), stack(down, "bias"))
     return out.view(*x.shape[:-1], out.shape[-1])
 
 

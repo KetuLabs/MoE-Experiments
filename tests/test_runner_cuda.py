@@ -46,9 +46,9 @@ class CudaPaths(unittest.TestCase):
                 for n in (10, 63, 100, 37)]
         return {key: value.cuda() for key, value in PadCollator(EOS)(rows).items()}
 
-    def loss_and_grads(self, model, batch, fused=False):
+    def loss_and_grads(self, model, batch, fused=False, bf16=True):
         model.zero_grad(set_to_none=True)
-        with autocast("cuda"):
+        with autocast("cuda") if bf16 else torch.autocast("cuda", enabled=False):
             loss = lm_loss(model, batch, fused)
         loss.backward()
         return loss.detach(), {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
@@ -64,13 +64,22 @@ class CudaPaths(unittest.TestCase):
             self.assertLess(relative(fused_grads[name], grads[name]), 0.02, name)
 
     def test_triton_experts_match_pytorch(self):
+        # Both bf16 paths are compared with the same model in full FP32 (no autocast, no TF32).
+        # The PyTorch bf16 experts round after every op, so on some experts their gradients are
+        # several percent off FP32; the kernels keep FP32 between their matmuls and land closer.
         model = build_model(self.config()).cuda()
         fast = deepcopy(model)
         self.assertTrue(use_triton_experts(fast, "cuda", True))
         batch = self.batch()
-        loss, grads = self.loss_and_grads(model, batch)
-        fast_loss, fast_grads = self.loss_and_grads(fast, batch)
+        tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+        try:
+            loss, grads = self.loss_and_grads(model, batch, bf16=False)
+            fast_loss, fast_grads = self.loss_and_grads(fast, batch)
+        finally:
+            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
         torch.testing.assert_close(fast_loss, loss, rtol=5e-3, atol=5e-3)
+        self.assertEqual(grads.keys(), fast_grads.keys())
         for name in grads:
             self.assertLess(relative(fast_grads[name], grads[name]), 0.03, name)
 
