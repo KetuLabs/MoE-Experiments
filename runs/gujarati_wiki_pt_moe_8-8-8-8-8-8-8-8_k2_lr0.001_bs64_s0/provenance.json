@@ -1,0 +1,15 @@
+[
+  {
+    "time": "2026-12-14 20:02:31",
+    "git_commit": "bb69ca701c46341cef8dcc93c96ba423cbe66ca5",
+    "git_dirty": true,
+    "host": "Ol-Sport",
+    "slurm_job": null,
+    "device": "NVIDIA GeForce RTX 4070 Ti SUPER",
+    "torch": "2.15.0+cu132",
+    "transformers": "5.23.0",
+    "start_epoch": 0,
+    "fused_loss": true,
+    "triton_experts": true
+  }
+]
