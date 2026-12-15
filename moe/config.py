@@ -35,8 +35,10 @@ class RunConfig:
     tokenizer_name: str = "EleutherAI/gpt-neo-125M"
     dataset_name: str = "roneneldan/TinyStories"
 
+    # dataset_name "local:<corpus>" (or "local:mixed") trains on the corpora in data/ (see moe/dataset.py).
     # Tokenization, and where tokenized data is stored (so it doesn't have to be mapped every time).
-    # None = $SCRATCH/tinystories_tok<max_length>_eos. "_eos": stories end with EOS (older caches don't).
+    # None = $SCRATCH/tinystories_tok<max_length>_eos ("_eos": stories end with EOS; older caches don't),
+    # or data/.tokenized/<corpus>_tok<max_length> for a local corpus.
     max_length: int = 256
     tokenized_path: Optional[str] = None
 
@@ -129,6 +131,8 @@ class RunConfig:
     runs_root: str = "runs"
 
     def __post_init__(self):
+        if self.tokenized_path is None and self.dataset_name.startswith("local:"):  # see moe/dataset.py
+            self.tokenized_path = os.path.join("data", ".tokenized", f"{self.dataset_name[6:]}_tok{self.max_length}")
         if self.tokenized_path is None:
             self.tokenized_path = os.path.join(os.environ.get("SCRATCH", "."), f"tinystories_tok{self.max_length}_eos")
         if self.lr_schedule not in LR_SCHEDULES:

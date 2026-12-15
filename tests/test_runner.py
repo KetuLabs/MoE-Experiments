@@ -1,5 +1,6 @@
 """The guarantees comparisons rest on: same seed -> same run, resuming changes nothing, padding
-changes nothing, scoring doesn't depend on batching. CPU only, offline: python -m unittest tests.test_runner
+changes nothing, scoring doesn't depend on batching, local corpora are split as promised.
+CPU only, offline: python -m unittest tests.test_runner
 """
 
 import csv
@@ -7,16 +8,21 @@ import json
 import os
 import tempfile
 import unittest
+from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 import torch
+from datasets import load_from_disk
 
+from moe import dataset
 from moe.analyze import expert_weights
 from moe.collect import summarize, table
 from moe.config import RunConfig
-from moe.dataset import PadCollator, check_tokenized, EpochShuffle, loaders_for, tokenized_meta
+from moe.dataset import (META_FILE, PadCollator, check_tokenized, EpochShuffle, loaders_for, tokenize_and_save,
+                         tokenized_meta)
 from moe.losses import RouterRecorder, load_balance_loss, router_z_loss
 from moe.model import Mixture, Router, count_parameters, parameter_counts, replace_mlps
 from moe.models import build_model, load_run
@@ -506,6 +512,123 @@ class PerLayerTopK(TinyRun):
             self.assertEqual(weights.shape[1], 4)
             self.assertTrue(((weights > 0).sum(1) == k).all())
             np.testing.assert_allclose(weights.sum(1), 1, atol=1e-5)
+
+
+# The local-corpus path of moe.dataset ("local:<name>"): tiny corpora and a character tokenizer.
+
+CHAR_EOS = 95
+CHAR_MAX_LENGTH = 16
+
+
+class CharTokenizer:
+    """One token per character (code point mod 95), like a fast tokenizer's batch call."""
+    eos_token_id = CHAR_EOS
+    name_or_path = "char"
+
+    def __call__(self, texts):
+        return {"input_ids": [[ord(c) % 95 for c in text] for text in texts]}
+
+
+def write_corpus(directory, name, docs):
+    with open(os.path.join(directory, f"{name}.txt"), "w", encoding="utf-8") as f:
+        for doc in docs:
+            f.write(f"{doc}\n<|endoftext|>\n")
+
+
+def corpus(tag, count, length):
+    """`count` distinct documents of `length` characters, e.g. "a0000....". Every doc is unique."""
+    return [f"{tag}{i:04d}".ljust(length, ".") for i in range(count)]
+
+
+def rows_to_docs(rows):
+    """Join consecutive rows back into documents (each ends with CHAR_EOS)."""
+    docs, current = [], []
+    for row in rows:
+        current += row
+        if row[-1] == CHAR_EOS:
+            docs.append(tuple(current))
+            current = []
+    return docs
+
+
+def encode(doc):
+    return tuple(CharTokenizer()([doc])["input_ids"][0] + [CHAR_EOS])
+
+
+class LocalCorpus(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = self.tmp.name
+        self.patches = [mock.patch("moe.data.DATA_DIR", Path(self.data_dir)), mock.patch("moe.data.HELD_OUT", 6)]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.tmp.cleanup()
+
+    def build(self, name, budget):
+        path = os.path.join(self.data_dir, ".tokenized", name)
+        with mock.patch("moe.dataset.TOKENS_PER_EPOCH", budget):
+            tokenize_and_save(f"local:{name}", CharTokenizer(), CHAR_MAX_LENGTH, path)
+            expected = tokenized_meta(f"local:{name}", "char", CHAR_MAX_LENGTH)
+            check_tokenized(path, expected)
+        with open(os.path.join(path, META_FILE)) as f:
+            meta = json.load(f)
+        splits = load_from_disk(path)
+        return {split: [list(row) for row in splits[split]["input_ids"]] for split in splits}, meta
+
+    def test_documents_are_split_not_truncated_and_held_out_never_trained(self):
+        docs = corpus("w", 40, 50)  # 51 tokens with CHAR_EOS -> rows of 16, 16, 16, 3
+        write_corpus(self.data_dir, "wiki", docs)
+        splits, meta = self.build("wiki", budget=10_000)  # More than the corpus: everything is used.
+
+        for rows in splits.values():
+            self.assertTrue(all(1 <= len(row) <= CHAR_MAX_LENGTH for row in rows))
+        self.assertEqual([len(row) for row in splits["train"][:4]], [16, 16, 16, 3])
+        trained = rows_to_docs(splits["train"])
+        held = rows_to_docs(splits["valid"]) + rows_to_docs(splits["test"])
+        self.assertEqual(sorted(trained), sorted(encode(doc) for doc in docs[6:]))   # Whole, once each.
+        self.assertEqual(sorted(held), sorted(encode(doc) for doc in docs[:6]))      # The first HELD_OUT.
+        self.assertEqual(len(rows_to_docs(splits["valid"])), 3)
+        self.assertEqual(meta["tokens"]["train"], 34 * 51)
+
+    def test_budget_takes_a_random_subset_of_a_large_corpus(self):
+        docs = corpus("p", 200, 50)
+        write_corpus(self.data_dir, "code", docs)
+        splits, meta = self.build("code", budget=1_000)
+
+        tokens = sum(len(row) for row in splits["train"])
+        self.assertGreaterEqual(tokens, 1_000)
+        self.assertLess(tokens, 1_000 + CHAR_MAX_LENGTH)
+        trained = rows_to_docs(splits["train"])
+        self.assertTrue(set(trained) <= {encode(doc) for doc in docs[6:]})
+        self.assertNotEqual(trained[:5], [encode(doc) for doc in docs[6:11]])  # Shuffled, not the file's head.
+        self.assertEqual(meta["sources"]["code"]["train_tokens"], tokens)
+
+    def test_mixed_gives_every_corpus_the_same_tokens_repeating_small_ones(self):
+        sizes = {"TinyStories-train": 300, "simple_wiki": 300, "python": 300, "gsm8k": 12, "gujarati_wiki": 300}
+        for index, (name, count) in enumerate(sizes.items()):
+            write_corpus(self.data_dir, name, corpus("abcde"[index], count, 30))
+        write_corpus(self.data_dir, "TinyStories-valid", corpus("v", 20, 30))
+        splits, meta = self.build("mixed", budget=5 * 620)
+
+        for name, source in meta["sources"].items():
+            self.assertGreaterEqual(source["train_tokens"], 620, name)
+            self.assertLess(source["train_tokens"], 620 + CHAR_MAX_LENGTH, name)
+        counts = Counter(rows_to_docs(splits["train"]))
+        small = [doc for doc in counts if doc[0] == ord("d") % 95]
+        self.assertEqual(len(small), 6)                    # Every GSM8K training document...
+        self.assertGreater(max(counts[doc] for doc in small), 1)  # ...repeated to fill its share.
+        self.assertEqual(meta["sources"]["TinyStories"]["valid_rows"] + meta["sources"]["TinyStories"]["test_rows"],
+                         6 * 2)  # The first HELD_OUT of TinyStories-valid, 31 tokens = 2 rows each.
+
+    def test_config_points_local_runs_at_their_own_cache(self):
+        cfg = RunConfig(dataset_name="local:python", num_proc=1)
+        self.assertEqual(cfg.tokenized_path, os.path.join("data", ".tokenized", "python_tok256"))
+        self.assertEqual(tokenized_meta("local:python", "t", 256)["tokens_per_epoch"], dataset.TOKENS_PER_EPOCH)
+        self.assertNotIn("tokens_per_epoch", tokenized_meta("roneneldan/TinyStories", "t", 256))
 
 
 if __name__ == "__main__":
