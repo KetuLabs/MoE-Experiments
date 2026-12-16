@@ -1,0 +1,13 @@
+{
+  "dataset_name": "local:mixed",
+  "name": "mixed_pt_dense_reinit_lr0.001_bs64_s0",
+  "pretrained": true,
+  "seed": 0,
+  "reinit_mlp": true,
+  "batch_size": 64,
+  "epochs": 5,
+  "train_size": null,
+  "valid_size": null,
+  "fused_loss": true,
+  "log_every": 10
+}

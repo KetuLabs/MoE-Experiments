@@ -1,0 +1,12 @@
+{
+  "dataset_name": "local:gsm8k",
+  "name": "gsm8k_pt_dense_lr0.001_bs64_s2",
+  "pretrained": true,
+  "seed": 2,
+  "batch_size": 64,
+  "epochs": 5,
+  "train_size": null,
+  "valid_size": null,
+  "fused_loss": true,
+  "log_every": 10
+}
