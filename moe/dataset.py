@@ -13,6 +13,7 @@ from datasets import DatasetDict, load_dataset, load_from_disk
 from transformers import AutoTokenizer
 
 from moe.config import available_cpus
+from moe.data import MIXED
 
 SPLIT_SEED = 0   # Fixes the valid/test split and the validation subset, whatever a run's seed is.
 FORMAT = 2       # Bump whenever tokenization changes, so stale caches are refused instead of reused.
@@ -53,7 +54,6 @@ LOCAL_FORMAT = 1
 TOKENS_PER_EPOCH = 62_552_140
 # "local:mixed": every corpus gives TOKENS_PER_EPOCH / len(MIXED) tokens. Large corpora give a random
 # subset, small ones are repeated (each pass in a fresh order) until they fill their share.
-MIXED = ("TinyStories", "simple_wiki", "python", "gsm8k", "gujarati_wiki")
 
 
 def local_name(dataset_name):

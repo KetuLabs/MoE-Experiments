@@ -89,6 +89,24 @@ sbatch slurm/tokenize.sh
 
 Wait for it to finish (see "Checking on jobs" below) before training.
 
+### Other corpora: one command from the login node
+
+A config with `"dataset_name": "local:<corpus>"` trains on `data/<corpus>.txt` instead of TinyStories
+(`<corpus>` is `TinyStories`, `simple_wiki`, `python`, `gsm8k` or `gujarati_wiki`), and `"local:mixed"` trains on
+all five in equal amounts. Compute nodes have no internet, so the files must be downloaded and tokenized first.
+`slurm/submit.sh` does that for any config or folder of configs:
+
+```bash
+bash slurm/submit.sh --dry-run configs/multi_domain_dense   # print what it would download, tokenize and submit
+bash slurm/submit.sh configs/multi_domain_dense             # do it
+```
+
+It downloads what is missing from `data/` on the login node (TinyStories-train is about 2 GB, Python is capped at
+1 GB), submits one CPU tokenize job per missing cache, and submits the training jobs to start after those succeed.
+A cache belongs to the corpus, not the model, so dense and MoE configs on one corpus share it. Run it again any
+time: finished downloads, caches and runs are skipped, and unfinished runs resume. If a tokenize job fails, the
+training jobs wait with reason `DependencyNeverSatisfied`: read `logs/tokenize-<id>.out`, `scancel` them, run it again.
+
 ## Training
 
 ### How the pieces fit

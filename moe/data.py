@@ -8,6 +8,8 @@ from pathlib import Path
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 HELD_OUT = 1_000  # The first documents of each extra domain: analyzed and validated on, never trained on.
+# The corpora of "local:mixed" (moe/dataset.py); every one of them has files in data/.
+MIXED = ("TinyStories", "simple_wiki", "python", "gsm8k", "gujarati_wiki")
 # name -> (dataset, config, function from a row to its text, MB to keep or None for everything)
 DOMAINS = {
     "simple_wiki": ("wikimedia/wikipedia", "20231101.simple", lambda row: row["text"], None),
@@ -31,6 +33,11 @@ def documents(name):
                 lines.append(line)
 
 
+def files_for(corpus):
+    """The names (as `python -m moe.data` takes them) of the files a corpus is trained and scored from."""
+    return ["TinyStories-train", "TinyStories-valid"] if corpus == "TinyStories" else [corpus]
+
+
 def download_tinystories(split):
     from huggingface_hub import hf_hub_download
 
@@ -43,7 +50,8 @@ def download_domain(name):
     dataset, config, get_text, max_mb = DOMAINS[name]
     rows = load_dataset(dataset, config, split="train", streaming=True).shuffle(seed=0, buffer_size=10_000)
     size = 0
-    with (DATA_DIR / f"{name}.txt").open("w", encoding="utf-8") as out:
+    part = DATA_DIR / f"{name}.txt.part"  # Renamed when complete, so an interrupted download is never mistaken for data.
+    with part.open("w", encoding="utf-8") as out:
         for row in rows:
             text = get_text(row).strip()
             if text and "<|endoftext|>" not in text:
@@ -51,6 +59,7 @@ def download_domain(name):
                 size += len(text.encode())
                 if max_mb and size >= max_mb * 1_000_000:
                     break
+    part.replace(DATA_DIR / f"{name}.txt")
 
 
 if __name__ == "__main__":
