@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 
 from moe.config import RunConfig
 from moe.dataset import get_tokenizer, loaders_for, tokenize_and_save
@@ -39,7 +40,12 @@ def main():
             print(f"Tokenized data already at {cfg.tokenized_path}")
             return
         print(f"Tokenizing {cfg.dataset_name} with {cfg.num_proc} processes -> {cfg.tokenized_path}", flush=True)
-        tokenize_and_save(cfg.dataset_name, tokenizer, cfg.max_length, cfg.tokenized_path, cfg.num_proc)
+        # Built next to its final place and renamed when complete, so a job that dies half-way leaves no
+        # folder that looks like finished data.
+        building = cfg.tokenized_path + ".building"
+        shutil.rmtree(building, ignore_errors=True)
+        tokenize_and_save(cfg.dataset_name, tokenizer, cfg.max_length, building, cfg.num_proc)
+        os.rename(building, cfg.tokenized_path)
         return
 
     if not os.path.exists(cfg.tokenized_path):
