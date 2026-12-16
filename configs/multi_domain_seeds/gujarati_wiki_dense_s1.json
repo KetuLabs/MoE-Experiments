@@ -1,0 +1,12 @@
+{
+  "dataset_name": "local:gujarati_wiki",
+  "name": "gujarati_wiki_pt_dense_lr0.001_bs64_s1",
+  "pretrained": true,
+  "seed": 1,
+  "batch_size": 64,
+  "epochs": 5,
+  "train_size": null,
+  "valid_size": null,
+  "fused_loss": true,
+  "log_every": 10
+}
