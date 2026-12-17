@@ -1,0 +1,25 @@
+{
+  "dataset_name": "local:mixed",
+  "name": "mixed_pt_moe_8-8-8-8-8-8-8-8_k2_lr0.001_bs64_lb0.1_s4",
+  "pretrained": true,
+  "seed": 4,
+  "num_experts_per_layer": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+  ],
+  "top_k": 2,
+  "load_balance_alpha": 0.1,
+  "batch_size": 64,
+  "epochs": 5,
+  "train_size": null,
+  "valid_size": null,
+  "fused_loss": true,
+  "triton_experts": true,
+  "log_every": 10
+}
