@@ -1,0 +1,22 @@
+{
+  "pretrained": false,
+  "seed": 0,
+  "hidden_size": 256,
+  "num_experts_per_layer": [
+    4,
+    4,
+    8,
+    8,
+    8,
+    8,
+    4,
+    4
+  ],
+  "top_k": 2,
+  "expert_width": 512,
+  "load_balance_alpha": 0.01,
+  "batch_size": 64,
+  "train_size": 320000,
+  "valid_size": null,
+  "log_every": 10
+}

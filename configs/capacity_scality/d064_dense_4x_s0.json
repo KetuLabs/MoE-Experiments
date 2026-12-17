@@ -1,0 +1,11 @@
+{
+  "pretrained": false,
+  "seed": 0,
+  "hidden_size": 64,
+  "mlp_width": 1024,
+  "batch_size": 64,
+  "train_size": 320000,
+  "valid_size": null,
+  "fused_loss": true,
+  "log_every": 10
+}
