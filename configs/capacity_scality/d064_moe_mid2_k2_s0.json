@@ -19,5 +19,6 @@
   "train_size": 320000,
   "valid_size": null,
   "fused_loss": true,
+  "triton_experts": true,
   "log_every": 10
 }
