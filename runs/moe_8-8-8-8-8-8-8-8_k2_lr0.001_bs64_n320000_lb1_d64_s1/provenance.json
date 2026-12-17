@@ -1,0 +1,15 @@
+[
+  {
+    "time": "2026-12-17 08:27:48",
+    "git_commit": "624b5b16d6c300ef3fc624b20e054cafecdb99a4",
+    "git_dirty": false,
+    "host": "fc11005",
+    "slurm_job": "11318812",
+    "device": "NVIDIA H100 80GB HBM3 MIG 1g.10gb",
+    "torch": "2.14.1",
+    "transformers": "5.22.2",
+    "start_epoch": 0,
+    "fused_loss": true,
+    "triton_experts": true
+  }
+]
