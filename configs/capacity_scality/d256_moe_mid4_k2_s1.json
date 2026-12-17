@@ -14,7 +14,7 @@
   ],
   "top_k": 2,
   "expert_width": 512,
-  "load_balance_alpha": 0.01,
+  "load_balance_alpha": 0.1,
   "batch_size": 64,
   "train_size": 320000,
   "valid_size": null,
