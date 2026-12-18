@@ -7,5 +7,7 @@
   "batch_size": 64,
   "train_size": 320000,
   "valid_size": null,
-  "log_every": 10
+  "log_every": 10,
+  "fused_loss": true,
+  "triton_experts": true
 }
