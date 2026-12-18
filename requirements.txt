@@ -1,0 +1,15 @@
+# Local Python dependencies for running the model, evaluation, and notebooks (Python 3.11+).
+# For Alliance / Compute Canada SLURM clusters, use requirements-cluster.txt via setup.sh instead.
+torch
+transformers
+datasets
+huggingface_hub
+numpy
+pandas
+matplotlib
+tqdm
+python-dotenv
+
+# Optional (needed for AnalyzeExperts.ipynb / running Jupyter locally):
+# spacy
+# ipykernel

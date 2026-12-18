@@ -13,10 +13,8 @@ This repository supports:
 ```text
 .
 ├── run.py                    # Main CLI for config-driven training & evaluation
-├── setup.sh                  # One-time Alliance cluster virtualenv + HF cache setup
-├── cluster_env.sh            # Module & offline environment loader for shells and SLURM
-├── requirements-cluster.txt  # Cluster Python dependencies (installed via --no-index)
-├── pyproject.toml            # Local project dependencies
+├── requirements.txt          # Local Python dependencies (running models & notebooks)
+├── pyproject.toml            # Package & uv project configuration
 │
 ├── configs/                  # JSON experiment configs grouped by study
 │   ├── dense_pt/             # Fine-tuned pretrained dense baselines
@@ -29,7 +27,10 @@ This repository supports:
 │   ├── multi_domain*/        # Single-domain & 5-corpus mixed experiments + alpha sweep
 │   └── pretrained_controls/, expert_output_scale/
 │
-├── slurm/                    # SLURM submission scripts
+├── slurm/                    # Alliance cluster setup & SLURM submission scripts
+│   ├── setup.sh              # One-time cluster virtualenv + HF cache setup
+│   ├── cluster_env.sh        # Module & offline environment loader for shells and SLURM
+│   ├── requirements-cluster.txt  # Cluster dependencies (installed via --no-index)
 │   ├── tokenize.sh           # One-time CPU dataset tokenization
 │   ├── train.sh              # Single-config GPU job
 │   ├── array.sh              # Parallel job array over a config directory
@@ -45,19 +46,18 @@ This repository supports:
 │   ├── probes.py             # Knowledge/reasoning probes & position loss
 │   ├── prepare.py            # Dependency planner for slurm/submit.sh
 │   ├── data.py               # Corpus downloader (TinyStories & extra domains)
-│   ├── collect.py            # Aggregate finished runs into runs.csv & runs_by_config.csv
+│   ├── collect.py            # Aggregate finished runs into runs/runs.csv & runs/runs_by_config.csv
 │   ├── score.py              # Evaluate checkpoints/HF models on the same split
 │   ├── routing.py            # Token-level routing trace & knockout ablations
 │   ├── results.py, analyze.py, dynamics.py, speed.py  # Notebook analysis helpers
 │   ├── train.py, fast_train.py, packed_train.py       # Notebook trainers
 │   └── kernels/              # Optional CUDA/Triton kernels (kept for 10 GB slice speedups)
 │
-├── *.ipynb                   # Analysis & walkthrough notebooks:
-│                             #   DesignChoices.ipynb, MoEvsDense.ipynb, ExpertDynamics.ipynb,
-│                             #   InferenceSpeed.ipynb, AnalyzeExperts.ipynb, BuildMoE.ipynb,
-│                             #   TrainDomains.ipynb, TinyStories.ipynb, experiments.ipynb
+├── notebooks/                # Analysis & walkthrough notebooks:
+│   ├── analysis/             #   MoEvsDense, DesignChoices, ExpertDynamics, InferenceSpeed, AnalyzeExperts
+│   └── demo/                 #   BuildMoE, TinyStories, TrainDomains
 ├── checkpoints/              # Saved notebook checkpoints (*.pt)
-├── runs/                     # Completed experiment outputs (metrics, probes, results)
+├── runs/                     # Completed experiment outputs & summary CSVs (runs/runs.csv)
 ├── figures/, inference/      # Exported architecture diagrams and timing CSVs
 └── tests/                    # Unit & CUDA parity tests
 ```
@@ -76,7 +76,7 @@ Compute nodes on Alliance clusters (Fir, Nibi, Rorqual, Narval) have **no intern
 Run from a plain SSH login shell (not the JupyterHub terminal):
 
 ```bash
-git clone https://github.com/KetuLabs/ECE1553Project.git ~/ece1553-moe
+git clone https://github.com/KetuLabs/MoE-Experiments.git ~/ece1553-moe
 cd ~/ece1553-moe
 sshare -U   # find your allocation account (e.g. def-<pi>)
 ```
@@ -93,10 +93,10 @@ source ~/.bashrc
 
 ```bash
 cd ~/ece1553-moe
-bash setup.sh --download
+bash slurm/setup.sh --download
 ```
 
-This loads `StdEnv/2023 python/3.11 arrow`, creates `~/envs/moe`, installs `requirements-cluster.txt` offline from the cluster wheelhouse, registers the **Python (moe)** Jupyter kernel, and caches `roneneldan/TinyStories-1M`, `EleutherAI/gpt-neo-125M`, and `roneneldan/TinyStories` into `$SCRATCH/hf`.
+This loads `StdEnv/2023 python/3.11 arrow`, creates `~/envs/moe`, installs `slurm/requirements-cluster.txt` offline from the cluster wheelhouse, registers the **Python (moe)** Jupyter kernel, and caches `roneneldan/TinyStories-1M`, `EleutherAI/gpt-neo-125M`, and `roneneldan/TinyStories` into `$SCRATCH/hf`.
 
 Verify the cache:
 
@@ -104,7 +104,7 @@ Verify the cache:
 ls $SCRATCH/hf/hub
 ```
 
-If the environment ever breaks, rebuild it with `bash setup.sh --recreate --download`. In interactive shells or custom scripts, load the environment with `source cluster_env.sh`.
+If the environment ever breaks, rebuild it with `bash slurm/setup.sh --recreate --download`. In interactive shells or custom scripts, load the environment with `source slurm/cluster_env.sh`.
 
 ### 3. Tokenize TinyStories (one time per cluster)
 
@@ -144,37 +144,70 @@ Override `#SBATCH` defaults on the command line as needed:
 | Inspect live job log | `tail -f logs/<jobname>-<jobid>.out` |
 | Check completed / failed array tasks | `sacct -j <jobid> -X -n -o JobID%18,State%12,ExitCode,Elapsed` |
 | Cancel a job or array tasks | `scancel <jobid>` (or `scancel '<jobid>_[8-15]'`) |
-| Collect finished runs into CSV tables | `source cluster_env.sh && python -m moe.collect runs` |
+| Collect finished runs into CSV tables | `source slurm/cluster_env.sh && python -m moe.collect runs` |
 
 If a job hits `TIMEOUT`, resubmit the exact same `sbatch` command: `run.py` automatically resumes from `checkpoints/last.pt`. Finished runs with `results.json` are skipped cleanly.
 
-*(Optional JupyterHub workflow: after running `setup.sh`, restart your JupyterHub server and select the **Python (moe)** kernel.)*
+*(Optional JupyterHub workflow: after running `slurm/setup.sh`, restart your JupyterHub server and select the **Python (moe)** kernel.)*
 
 ---
 
-## Local Setup & Running Tests
+## Local Setup, Demos & Tests
 
-Target **Python 3.11+**. For local analysis notebooks or running tests:
+Target **Python 3.11+**. Two separate dependency files are maintained so local and SLURM cluster setups stay independent:
+- **`requirements.txt`**: minimal dependencies to run models, demos, evaluation, and analysis notebooks locally (`pip install -r requirements.txt`).
+- **`slurm/requirements-cluster.txt`**: Alliance/SLURM offline wheelhouse dependencies used by `slurm/setup.sh` (`triton` included; `pyarrow` comes from `module load arrow`).
 
-```bash
-pip install -e .        # or install torch, transformers, datasets, pandas, matplotlib, tqdm, python-dotenv
-python -m spacy download en_core_web_sm   # needed for AnalyzeExperts.ipynb
-python -m moe.data                        # optional: download corpora locally
-```
-
-Each `run.py` experiment writes `config.json`, `provenance.json`, `metrics.csv`, `steps.csv`, `probes.json`, and `results.json` to `runs/<run_name>/`. Aggregate finished runs with:
+### 1. Install local dependencies
 
 ```bash
-python -m moe.collect runs
+git clone https://github.com/KetuLabs/MoE-Experiments.git
+cd MoE-Experiments
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pip install ipykernel jupyterlab               # needed if running notebooks locally
 ```
 
-Run offline CPU tests:
+*(Or, if you use `uv` on Python 3.14+: `uv sync` from `pyproject.toml` / `uv.lock`.)*
+
+Optional extras depending on what you run:
+- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `notebooks/analysis/AnalyzeExperts.ipynb`)
+- `python -m moe.data TinyStories-train TinyStories-valid` (needed for `BuildMoE.ipynb` training, `DesignChoices.ipynb` output-scale cell, and `AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
+
+### 2. Run the demos & notebooks
+
+Launch Jupyter from the repo root (all notebooks automatically detect and `chdir` to the repo root):
+
+```bash
+jupyter lab
+```
+
+- **Walkthrough demos (`notebooks/demo/`):**
+  - `BuildMoE.ipynb`: Inspect `TinyStories-1M`, verify sparse vs. dense MoE parity (`Mixture` / `check_mixture`), replace MLPs with MoE layers, and train/evaluate locally on CPU, MPS, or CUDA.
+  - `TinyStories.ipynb`: Standalone Hugging Face + pure-PyTorch GPT-Neo walkthrough.
+  - `TrainDomains.ipynb`: Train domain-specific and 5-corpus mixed MoEs (requires a CUDA GPU with Triton).
+- **Results & analysis (`notebooks/analysis/`):** `MoEvsDense.ipynb`, `DesignChoices.ipynb`, `ExpertDynamics.ipynb`, `InferenceSpeed.ipynb`, and `AnalyzeExperts.ipynb`.
+
+**Quick CLI demo (local training & scoring):**
+
+```bash
+python run.py --config configs/dense_pt/dense_s0.json      # train/eval a config on CPU, MPS, or CUDA
+python -m moe.score checkpoints/tinystories_moe.pt         # score a saved demo checkpoint
+python -m moe.score hf:roneneldan/TinyStories-1M           # score the dense HF baseline
+python -m moe.collect runs                                 # rebuild runs/runs.csv & runs/runs_by_config.csv
+```
+
+Each `run.py` experiment writes `config.json`, `provenance.json`, `metrics.csv`, `steps.csv`, `probes.json`, and `results.json` to `runs/<run_name>/`.
+
+### 3. Run tests
+
+Offline CPU tests:
 
 ```bash
 python -m unittest tests.test_runner tests.test_prepare tests.test_probes
 ```
 
-Run CUDA parity & kernel tests on a GPU node:
+CUDA parity & kernel tests on a GPU node:
 
 ```bash
 python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_balance
@@ -186,9 +219,9 @@ python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_b
 
 | Issue | Fix |
 |---|---|
-| `LocalEntryNotFoundError` / Hugging Face offline error | On login node: `bash setup.sh --download` |
+| `LocalEntryNotFoundError` / Hugging Face offline error | On login node: `bash slurm/setup.sh --download` |
 | `No tokenized data at ...` | Run `sbatch slurm/tokenize.sh` (or `bash slurm/submit.sh ...` for local corpora) |
 | `Disk quota exceeded` in `$HOME` | Delete `checkpoints/last.pt` from completed runs (`for d in runs/*/; do [ -f "${d}results.json" ] && rm -f "${d}checkpoints/last.pt"; done`) |
 | `CUDA out of memory` on `1g.10gb` | Set `"fused_loss": true` for `h = 64` configs, or request `--gpus=nvidia_h100_80gb_hbm3_3g.40gb:1` |
 | Job fails immediately with no log | Run `mkdir -p logs` and resubmit |
-| `No module named 'pyarrow'` in Jupyter | Re-run `bash setup.sh`, restart JupyterHub server, pick **Python (moe)** |
+| `No module named 'pyarrow'` in Jupyter | Re-run `bash slurm/setup.sh`, restart JupyterHub server, pick **Python (moe)** |

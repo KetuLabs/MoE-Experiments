@@ -21,7 +21,7 @@ set -euo pipefail
 CONFIG_DIR="${1:?usage: sbatch --array=0-N slurm/array.sh <config dir>}"
 
 cd "$SLURM_SUBMIT_DIR"
-source cluster_env.sh
+source slurm/cluster_env.sh
 
 # Skip symlinks (used to alias configs already run from another folder).
 CONFIGS=($(find "${CONFIG_DIR%/}" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort))

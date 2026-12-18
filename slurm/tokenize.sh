@@ -1,6 +1,6 @@
 #!/bin/bash
 # One-time: tokenize a config's dataset to its tokenized_path on a CPU-only node (default: the TinyStories
-# cache in $SCRATCH). A Hugging Face dataset needs the HF cache filled first (setup.sh --download on the
+# cache in $SCRATCH). A Hugging Face dataset needs the HF cache filled first (slurm/setup.sh --download on the
 # login node); a "local:<corpus>" dataset needs its files in data/ (python -m moe.data). Submit from the repo root:
 #
 #   mkdir -p logs
@@ -16,6 +16,6 @@
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-source cluster_env.sh
+source slurm/cluster_env.sh
 
 python -u run.py --config "${1:-configs/dense_pt/dense_s0.json}" --tokenize

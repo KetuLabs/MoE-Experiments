@@ -1,4 +1,4 @@
-"""Gather every finished run into one table: `python -m moe.collect [runs_root] [--out runs.csv]`.
+"""Gather every finished run into one table: `python -m moe.collect [runs_root] [--out runs/runs.csv]`.
 
 One row per run folder with a results.json: its config (only the fields that vary between the
 runs found), results and parameter counts. Repeats of a configuration (same settings, different
@@ -66,7 +66,7 @@ def write_csv(rows, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", default="runs")
-    parser.add_argument("--out", default="runs.csv", help="per-run table; the seed summary goes next to it")
+    parser.add_argument("--out", default="runs/runs.csv", help="per-run table; the seed summary goes next to it")
     args = parser.parse_args()
 
     runs = load_runs(args.root)
