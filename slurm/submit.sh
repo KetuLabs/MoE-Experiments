@@ -16,7 +16,7 @@
 # Safe to repeat: whatever is already downloaded, tokenized or trained is skipped, and an
 # unfinished run resumes. If a tokenize job fails, the training jobs wait forever with reason
 # DependencyNeverSatisfied: read logs/tokenize-<id>.out, then scancel them and run this again.
-# Hugging Face datasets ("dataset_name" without "local:") are not downloaded here: setup.sh --download.
+# Hugging Face datasets ("dataset_name" without "local:") are not downloaded here: slurm/setup.sh --download.
 
 set -euo pipefail
 
@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--dry-run" ]]; then DRY=1; shift; fi
 TARGET="${1:?usage: bash slurm/submit.sh [--dry-run] <config folder or config.json>}"
 
 cd "$(dirname "$0")/.."
-source cluster_env.sh
+source slurm/cluster_env.sh
 mkdir -p logs
 
 run() {

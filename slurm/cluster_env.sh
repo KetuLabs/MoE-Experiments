@@ -1,6 +1,6 @@
 # Source this (don't run it) to get the project's environment on an Alliance cluster:
 #
-#   source cluster_env.sh
+#   source slurm/cluster_env.sh
 #
 # Use it in interactive shells, salloc sessions and every sbatch job script.
 # The Jupyter kernel does the same thing through ~/envs/moe/bin/kernel.sh.
@@ -18,7 +18,7 @@ source "$MOE_ENV_DIR/bin/activate"
 # Hugging Face cache on scratch (big files, and /home is slow and small).
 export HF_HOME="${HF_HOME:-$SCRATCH/hf}"
 # Compute nodes have no internet: read models/datasets from the cache only.
-# setup_cluster.sh --download fills the cache from the login node.
+# bash slurm/setup.sh --download fills the cache from the login node.
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 # Avoid tokenizer-thread warnings/deadlocks with datasets.map(num_proc=...).

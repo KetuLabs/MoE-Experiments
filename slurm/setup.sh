@@ -3,16 +3,16 @@
 #
 # Run from the repo folder, in a plain SSH login shell (NOT the JupyterHub terminal):
 #
-#   bash setup.sh              # create the env (or update packages in an existing one)
-#   bash setup.sh --recreate   # delete the env and build it again from scratch
-#   bash setup.sh --download   # also pre-download the model, tokenizer and dataset
+#   bash slurm/setup.sh              # create the env (or update packages in an existing one)
+#   bash slurm/setup.sh --recreate   # delete the env and build it again from scratch
+#   bash slurm/setup.sh --download   # also pre-download the model, tokenizer and dataset
 #
-# Afterwards: `source cluster_env.sh` in shells and job scripts, and pick the
+# Afterwards: `source slurm/cluster_env.sh` in shells and job scripts, and pick the
 # "Python (moe)" kernel in JupyterLab (restart the JupyterHub server first).
 
 set -eo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SLURM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_DIR="${MOE_ENV_DIR:-$HOME/envs/moe}"
 KERNEL_NAME="moe"
 MODEL_NAME="roneneldan/TinyStories-1M"
@@ -57,17 +57,17 @@ if [[ ! -d "$ENV_DIR" ]]; then
     virtualenv --no-download "$ENV_DIR"
 fi
 PY="$ENV_DIR/bin/python"
-[[ -x "$PY" ]] || fail "$PY does not exist. Try: bash setup.sh --recreate"
+[[ -x "$PY" ]] || fail "$PY does not exist. Try: bash slurm/setup.sh --recreate"
 
 # The env must have its own pip; otherwise pip from a module installs elsewhere.
 "$PY" -c "import pip, os, sys; assert os.path.realpath(pip.__file__).startswith(os.path.realpath(sys.prefix))" \
-    || fail "The env has no pip of its own. Run: bash setup.sh --recreate"
+    || fail "The env has no pip of its own. Run: bash slurm/setup.sh --recreate"
 
 # --- 3. Packages ---------------------------------------------------------------
 step "Installing packages from the cluster wheelhouse"
 # Always call the env's own python, so packages can't land anywhere else.
 # (No `pip install --upgrade pip`: that step removed pip from the env last time.)
-"$PY" -m pip install --no-index -r "$REPO_DIR/requirements-cluster.txt" ipykernel
+"$PY" -m pip install --no-index -r "$SLURM_DIR/requirements-cluster.txt" ipykernel
 
 # --- 4. Jupyter kernel ---------------------------------------------------------
 step "Registering Jupyter kernel 'Python ($KERNEL_NAME)'"
@@ -75,7 +75,7 @@ LAUNCHER="$ENV_DIR/bin/kernel.sh"
 cat > "$LAUNCHER" <<EOF
 #!/bin/bash
 # Jupyter kernel launcher: load the modules (arrow!), then start the env's python.
-source "$REPO_DIR/cluster_env.sh"
+source "$SLURM_DIR/cluster_env.sh"
 exec "$PY" "\$@"
 EOF
 chmod +x "$LAUNCHER"
@@ -114,6 +114,6 @@ EOF
 fi
 
 step "Done"
-echo "  Shells and job scripts:  source $REPO_DIR/cluster_env.sh"
+echo "  Shells and job scripts:  source $SLURM_DIR/cluster_env.sh"
 echo "  JupyterLab:              stop/start your server, then pick 'Python ($KERNEL_NAME)'"
 

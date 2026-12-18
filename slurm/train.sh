@@ -21,7 +21,7 @@ set -euo pipefail
 CONFIG="${1:?usage: sbatch slurm/train.sh <config.json>}"
 
 cd "$SLURM_SUBMIT_DIR"
-source cluster_env.sh
+source slurm/cluster_env.sh
 
 echo "Job $SLURM_JOB_ID on $(hostname), config $CONFIG"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
