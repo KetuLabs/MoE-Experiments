@@ -55,7 +55,7 @@ This repository supports:
 │
 ├── notebooks/                # Analysis & walkthrough notebooks:
 │   ├── analysis/             #   MoEvsDense, DesignChoices, ExpertDynamics, InferenceSpeed, AnalyzeExperts
-│   └── demo/                 #   BuildMoE, TinyStories, TrainDomains
+│   └── demo/                 #   BestModelDemo, BuildMoE, TinyStories, TrainDomains
 ├── checkpoints/              # Saved notebook checkpoints (*.pt)
 ├── runs/                     # Completed experiment outputs & summary CSVs (runs/runs.csv)
 ├── figures/, inference/      # Exported architecture diagrams and timing CSVs
@@ -95,6 +95,7 @@ jupyter lab
 ```
 
 - **Walkthrough demos (`notebooks/demo/`):**
+  - `BestModelDemo.ipynb`: Quick showcase of our best `h = 64, alpha = 0.1` MoE (`[4, 4, 4, 8, 8, 4, 4, 4]`): story generation, layerwise expert activation stats, and token specialization.
   - `BuildMoE.ipynb`: Inspect `TinyStories-1M`, verify sparse vs. dense MoE parity (`Mixture` / `check_mixture`), replace MLPs with MoE layers, and train/evaluate locally on CPU, MPS, or CUDA.
   - `TinyStories.ipynb`: Standalone Hugging Face + pure-PyTorch GPT-Neo walkthrough.
   - `TrainDomains.ipynb`: Train domain-specific and 5-corpus mixed MoEs (requires a CUDA GPU with Triton).
