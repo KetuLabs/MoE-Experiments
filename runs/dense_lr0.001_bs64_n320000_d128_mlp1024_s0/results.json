@@ -1,0 +1,22 @@
+{
+  "best_epoch": 5,
+  "best_valid_loss": 1.6397217059441727,
+  "test_loss": 1.6265303026560824,
+  "test_perplexity": 5.0861965047432225,
+  "valid_tokens": 2119067,
+  "test_tokens": 2121202,
+  "load_entropy": NaN,
+  "min_expert_share": NaN,
+  "expert_shares": [],
+  "parameters": {
+    "total": 9331072,
+    "active": 9331072,
+    "non_embedding": 2636032,
+    "non_embedding_active": 2636032
+  },
+  "steps": 25000,
+  "tokens_seen": 312760700,
+  "train_time_s": 1501.011277689,
+  "git_commit": null,
+  "git_dirty": null
+}

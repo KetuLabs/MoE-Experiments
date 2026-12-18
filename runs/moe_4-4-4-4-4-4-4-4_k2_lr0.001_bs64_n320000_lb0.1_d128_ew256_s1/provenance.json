@@ -1,0 +1,41 @@
+[
+  {
+    "time": "2026-12-18 16:52:50",
+    "git_commit": null,
+    "git_dirty": null,
+    "host": "modal",
+    "slurm_job": null,
+    "device": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.16.0+cu132",
+    "transformers": "5.27.1",
+    "start_epoch": 0,
+    "fused_loss": false,
+    "triton_experts": true
+  },
+  {
+    "time": "2026-12-18 17:22:09",
+    "git_commit": null,
+    "git_dirty": null,
+    "host": "modal",
+    "slurm_job": null,
+    "device": "NVIDIA A100 80GB PCIe",
+    "torch": "2.16.0+cu132",
+    "transformers": "5.27.1",
+    "start_epoch": 3,
+    "fused_loss": false,
+    "triton_experts": true
+  },
+  {
+    "time": "2026-12-18 17:40:42",
+    "git_commit": null,
+    "git_dirty": null,
+    "host": "modal",
+    "slurm_job": null,
+    "device": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.16.0+cu132",
+    "transformers": "5.27.1",
+    "start_epoch": 4,
+    "fused_loss": false,
+    "triton_experts": true
+  }
+]

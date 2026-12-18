@@ -1,0 +1,15 @@
+[
+  {
+    "time": "2026-12-18 16:30:08",
+    "git_commit": null,
+    "git_dirty": null,
+    "host": "modal",
+    "slurm_job": null,
+    "device": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.16.0+cu132",
+    "transformers": "5.27.1",
+    "start_epoch": 0,
+    "fused_loss": true,
+    "triton_experts": true
+  }
+]
