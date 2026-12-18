@@ -24,7 +24,7 @@ cd "$SLURM_SUBMIT_DIR"
 source cluster_env.sh
 
 # Skip symlinks (used to alias configs already run from another folder).
-CONFIGS=($(find "${CONFIG_DIR%/}" -maxdepth 1 -type f -name '*.json' | sort))
+CONFIGS=($(find "${CONFIG_DIR%/}" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort))
 CONFIG="${CONFIGS[$SLURM_ARRAY_TASK_ID]}"
 
 echo "Task $SLURM_ARRAY_TASK_ID of job $SLURM_ARRAY_JOB_ID on $(hostname), config $CONFIG"

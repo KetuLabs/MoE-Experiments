@@ -376,7 +376,8 @@ class Accounting(unittest.TestCase):
                     {"freeze_backbone_epochs": 1, "train_full_model": False}):  # contradictory
             with self.assertRaises(ValueError, msg=bad):
                 RunConfig(**moe, **bad)
-        RunConfig.load("configs/pretrained/moe_4x8_k2_staged.json")
+        RunConfig(**moe, freeze_backbone_epochs=1, unfrozen_lr=1e-4)
+        RunConfig.load("configs/varying_experts_lb/wave_l45_s0.json")
 
 
 class ExpertPartition(TinyRun):

@@ -1,9 +1,0 @@
-{
-  "pretrained": false,
-  "seed": 0,
-  "hidden_size": 64,
-  "batch_size": 64,
-  "train_size": 320000,
-  "valid_size": null,
-  "log_every": 10
-}
