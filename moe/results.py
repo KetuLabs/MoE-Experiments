@@ -1,4 +1,4 @@
-"""Final results of run.py runs as tables and plots, for 01.MoEvsDense.ipynb and 02.DesignChoices.ipynb.
+"""Final results of run.py runs as tables and plots, for notebooks/01.MoEvsDense.ipynb and notebooks/02.DesignChoices.ipynb.
 
 Every finished run folder holds config.json, results.json (test loss, routing shares, parameter counts),
 metrics.csv (one row per epoch) and probes.json (probe accuracies and loss by position, see moe/probes.py).
@@ -15,7 +15,7 @@ Terms used in the tables:
     busiest       mean over layers of the busiest expert's share of its layer's routing choices
     evenness      mean over layers of moe.dynamics.evenness: (H - log k) / (log E - log k) of the layer's
                   routing shares, 1 = every expert equally used, 0 = all choices on k experts. Layers that make
-                  no choice (k = E) or whose router gets no gradient are left out, as in 03.ExpertDynamics.ipynb.
+                  no choice (k = E) or whose router gets no gradient are left out, as in notebooks/03.ExpertDynamics.ipynb.
                   (load_entropy, H / log E, is kept for reference: it is not rescaled for k, so it reads higher
                   and rises with k on its own.)
 """
@@ -240,7 +240,7 @@ def compute_fit(table, seed_effect=True):
 
     b: loss change per doubling of the parameters a token uses. c: per doubling of the expert count at
     the same active parameters (negative = more experts help). The seed offsets take out the consistent
-    seed-to-seed difference (02.DesignChoices.ipynb, section 2), so it does not end up in the standard errors.
+    seed-to-seed difference (notebooks/02.DesignChoices.ipynb, section 2), so it does not end up in the standard errors.
     Returns (coefficients dict with *_se, r2, residual_sd, runs; fitted values as a Series indexed like table).
     """
     import numpy as np
@@ -680,7 +680,7 @@ def plot_probe_heatmap(table, probes, kinds=("dense_active", "moe", "dense_full"
 
 
 # ---------------------------------------------------------------------------------------------------
-# Design-choice figures (02.DesignChoices.ipynb)
+# Design-choice figures (notebooks/02.DesignChoices.ipynb)
 
 
 def _lines(ax, table, x, series, y="test_loss", label="{}", min_gap=None, marker="o"):
@@ -970,7 +970,7 @@ def output_scale(experts=(4, 8, 16), documents=64, seed=0):
 
 
 # ---------------------------------------------------------------------------------------------------
-# A closer look (02.DesignChoices.ipynb)
+# A closer look (notebooks/02.DesignChoices.ipynb)
 
 
 def plot_start_loss(table, dense_start, vocabulary=50257):

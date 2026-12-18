@@ -64,7 +64,7 @@ def local_name(dataset_name):
 def split_documents(name):
     """(training documents, held-out documents) of one corpus.
 
-    The held-out documents are the first HELD_OUT of data/<name>.txt (the ones 04.AnalyzeExperts.ipynb
+    The held-out documents are the first HELD_OUT of data/<name>.txt (the ones notebooks/04.AnalyzeExperts.ipynb
     and moe.routing analyze); TinyStories' are the first HELD_OUT of TinyStories-valid.txt.
     """
     from itertools import islice
