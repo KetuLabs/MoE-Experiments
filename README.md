@@ -60,6 +60,7 @@ This repository supports:
 │   ├── 03.ExpertDynamics.ipynb   # Analysis 3: routing lifecycle, collapse, dead experts
 │   ├── 04.AnalyzeExperts.ipynb   # Analysis 4: token/POS specialization & knockouts
 │   └── 05.InferenceSpeed.ipynb   # Analysis 5: inference throughput & latency breakdown
+│
 ├── checkpoints/              # Saved notebook checkpoints (*.pt)
 ├── runs/                     # Completed experiment outputs & summary CSVs (runs/runs.csv)
 ├── figures/, inference/      # Exported architecture diagrams and timing CSVs
