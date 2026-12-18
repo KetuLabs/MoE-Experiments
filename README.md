@@ -53,9 +53,12 @@ This repository supports:
 │   ├── train.py, fast_train.py, packed_train.py       # Notebook trainers
 │   └── kernels/              # Optional CUDA/Triton kernels (kept for 10 GB slice speedups)
 │
-├── notebooks/                # Analysis & walkthrough notebooks:
-│   ├── analysis/             #   MoEvsDense, DesignChoices, ExpertDynamics, InferenceSpeed, AnalyzeExperts
-│   └── demo/                 #   BestModelDemo, BuildMoE, TinyStories, TrainDomains
+├── 00.BestModelDemo.ipynb    # Interactive showcase of the best h = 64, alpha = 0.1 MoE
+├── 01.MoEvsDense.ipynb       # Analysis 1: MoE vs. size- and compute-matched dense
+├── 02.DesignChoices.ipynb    # Analysis 2: top-k, expert count, balancing, placement
+├── 03.ExpertDynamics.ipynb   # Analysis 3: routing lifecycle, collapse, dead experts
+├── 04.AnalyzeExperts.ipynb   # Analysis 4: token/POS specialization & knockouts
+├── 05.InferenceSpeed.ipynb   # Analysis 5: inference throughput & latency breakdown
 ├── checkpoints/              # Saved notebook checkpoints (*.pt)
 ├── runs/                     # Completed experiment outputs & summary CSVs (runs/runs.csv)
 ├── figures/, inference/      # Exported architecture diagrams and timing CSVs
@@ -83,23 +86,24 @@ pip install ipykernel jupyterlab               # needed if running notebooks loc
 *(Or, if you use `uv` on Python 3.14+: `uv sync` from `pyproject.toml` / `uv.lock`.)*
 
 Optional extras depending on what you run:
-- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `notebooks/analysis/AnalyzeExperts.ipynb`)
-- `python -m moe.data TinyStories-train TinyStories-valid` (needed for `BuildMoE.ipynb` training, `DesignChoices.ipynb` output-scale cell, and `AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
+- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `04.AnalyzeExperts.ipynb` and optional word-type plots in `00.BestModelDemo.ipynb`)
+- `python -m moe.data TinyStories-train TinyStories-valid` (needed for the `02.DesignChoices.ipynb` output-scale cell and `04.AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
 
-### 2. Run the demos & notebooks
+### 2. Run the demo & analysis notebooks
 
-Launch Jupyter from the repo root (all notebooks automatically detect and `chdir` to the repo root):
+Launch Jupyter from the repo root:
 
 ```bash
 jupyter lab
 ```
 
-- **Walkthrough demos (`notebooks/demo/`):**
-  - `BestModelDemo.ipynb`: Quick showcase of our best `h = 64, alpha = 0.1` MoE (`[4, 4, 4, 8, 8, 4, 4, 4]`): story generation, layerwise expert activation stats, and token specialization.
-  - `BuildMoE.ipynb`: Inspect `TinyStories-1M`, verify sparse vs. dense MoE parity (`Mixture` / `check_mixture`), replace MLPs with MoE layers, and train/evaluate locally on CPU, MPS, or CUDA.
-  - `TinyStories.ipynb`: Standalone Hugging Face + pure-PyTorch GPT-Neo walkthrough.
-  - `TrainDomains.ipynb`: Train domain-specific and 5-corpus mixed MoEs (requires a CUDA GPU with Triton).
-- **Results & analysis (`notebooks/analysis/`):** `MoEvsDense.ipynb`, `DesignChoices.ipynb`, `ExpertDynamics.ipynb`, `InferenceSpeed.ipynb`, and `AnalyzeExperts.ipynb`.
+- **Demo:** [`00.BestModelDemo.ipynb`](00.BestModelDemo.ipynb) — quick showcase of our best `h = 64, alpha = 0.1` MoE (`[4, 4, 4, 8, 8, 4, 4, 4]`): story generation, layerwise expert activation stats, and token specialization.
+- **Analysis sequence (1 → 5):**
+  1. [`01.MoEvsDense.ipynb`](01.MoEvsDense.ipynb) — MoE vs. size-matched and compute-matched dense models.
+  2. [`02.DesignChoices.ipynb`](02.DesignChoices.ipynb) — experts per token, expert count, load balancing, and layer placement.
+  3. [`03.ExpertDynamics.ipynb`](03.ExpertDynamics.ipynb) — routing lifecycle, collapse, recovery, and dead experts during training.
+  4. [`04.AnalyzeExperts.ipynb`](04.AnalyzeExperts.ipynb) — token/word-type specialization, cross-domain shifts, and knockout ablations.
+  5. [`05.InferenceSpeed.ipynb`](05.InferenceSpeed.ipynb) — scoring and generation throughput plus per-component latency breakdown.
 
 **Quick CLI demo (local training & scoring):**
 

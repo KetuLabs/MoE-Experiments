@@ -467,7 +467,7 @@ def _colorbar(fig, image, ax, label, fmt=None, pad=0.02):
 
 
 # ---------------------------------------------------------------------------------------------------
-# Figures for ExpertDynamics.ipynb: each states its finding in its headline.
+# Figures for 03.ExpertDynamics.ipynb: each states its finding in its headline.
 
 
 def _group_curve(runs, layers):
@@ -674,7 +674,7 @@ def plot_full_vs_partitioned(full, partitioned, full_table, part_table):
 
 
 # ---------------------------------------------------------------------------------------------------
-# A closer look (ExpertDynamics.ipynb): heatmaps and the numbers behind the figures above.
+# A closer look (03.ExpertDynamics.ipynb): heatmaps and the numbers behind the figures above.
 
 
 def plot_share_maps(settings, layers=(0, 3, 5, 7), vmax=3):

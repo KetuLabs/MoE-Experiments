@@ -66,7 +66,7 @@ def build_model(cfg, pretrained=None):
 
 
 def load_run(run_dir, checkpoint="best"):
-    """Rebuild a run.py run for analysis (e.g. AnalyzeExperts.ipynb). Returns (model, tokenizer, cfg).
+    """Rebuild a run.py run for analysis (e.g. 04.AnalyzeExperts.ipynb). Returns (model, tokenizer, cfg).
 
     checkpoint: "best" (lowest validation loss) or "last".
     """

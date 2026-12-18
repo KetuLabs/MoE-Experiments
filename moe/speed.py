@@ -1,8 +1,8 @@
-"""Inference speed of finished runs, and where the time goes inside each model, for InferenceSpeed.ipynb.
+"""Inference speed of finished runs, and where the time goes inside each model, for 05.InferenceSpeed.ipynb.
 
 Three measurements per model and device (Apple GPU "mps" or "cpu"):
     scoring      one forward pass over full 256-token stories, no cache, at several batch sizes (tokens / s):
-                 the inference counterpart of the training speed in MoEvsDense.ipynb
+                 the inference counterpart of the training speed in 01.MoEvsDense.ipynb
     generation   greedy decoding at batch 1: a 32-token prompt (prefill), then 128 new tokens one at a time
                  with the attention cache (decode, seconds per new token)
     breakdown    the time of each piece of the model, per layer, for both workloads (see PIECES)
