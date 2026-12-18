@@ -64,6 +64,69 @@ This repository supports:
 
 ---
 
+## Local Setup, Demos & Tests
+
+Target **Python 3.11+**. Two separate dependency files are maintained so local and SLURM cluster setups stay independent:
+- **`requirements.txt`**: minimal dependencies to run models, demos, evaluation, and analysis notebooks locally (`pip install -r requirements.txt`).
+- **`slurm/requirements-cluster.txt`**: Alliance/SLURM offline wheelhouse dependencies used by `slurm/setup.sh` (`triton` included; `pyarrow` comes from `module load arrow`).
+
+### 1. Install local dependencies
+
+```bash
+git clone https://github.com/KetuLabs/MoE-Experiments.git
+cd MoE-Experiments
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pip install ipykernel jupyterlab               # needed if running notebooks locally
+```
+
+*(Or, if you use `uv` on Python 3.14+: `uv sync` from `pyproject.toml` / `uv.lock`.)*
+
+Optional extras depending on what you run:
+- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `notebooks/analysis/AnalyzeExperts.ipynb`)
+- `python -m moe.data TinyStories-train TinyStories-valid` (needed for `BuildMoE.ipynb` training, `DesignChoices.ipynb` output-scale cell, and `AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
+
+### 2. Run the demos & notebooks
+
+Launch Jupyter from the repo root (all notebooks automatically detect and `chdir` to the repo root):
+
+```bash
+jupyter lab
+```
+
+- **Walkthrough demos (`notebooks/demo/`):**
+  - `BuildMoE.ipynb`: Inspect `TinyStories-1M`, verify sparse vs. dense MoE parity (`Mixture` / `check_mixture`), replace MLPs with MoE layers, and train/evaluate locally on CPU, MPS, or CUDA.
+  - `TinyStories.ipynb`: Standalone Hugging Face + pure-PyTorch GPT-Neo walkthrough.
+  - `TrainDomains.ipynb`: Train domain-specific and 5-corpus mixed MoEs (requires a CUDA GPU with Triton).
+- **Results & analysis (`notebooks/analysis/`):** `MoEvsDense.ipynb`, `DesignChoices.ipynb`, `ExpertDynamics.ipynb`, `InferenceSpeed.ipynb`, and `AnalyzeExperts.ipynb`.
+
+**Quick CLI demo (local training & scoring):**
+
+```bash
+python run.py --config configs/dense_pt/dense_s0.json      # train/eval a config on CPU, MPS, or CUDA
+python -m moe.score checkpoints/tinystories_moe.pt         # score a saved demo checkpoint
+python -m moe.score hf:roneneldan/TinyStories-1M           # score the dense HF baseline
+python -m moe.collect runs                                 # rebuild runs/runs.csv & runs/runs_by_config.csv
+```
+
+Each `run.py` experiment writes `config.json`, `provenance.json`, `metrics.csv`, `steps.csv`, `probes.json`, and `results.json` to `runs/<run_name>/`.
+
+### 3. Run tests
+
+Offline CPU tests:
+
+```bash
+python -m unittest tests.test_runner tests.test_prepare tests.test_probes
+```
+
+CUDA parity & kernel tests on a GPU node:
+
+```bash
+python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_balance
+```
+
+---
+
 ## Alliance (Compute Canada) & SLURM Setup
 
 Compute nodes on Alliance clusters (Fir, Nibi, Rorqual, Narval) have **no internet access**. Download models/data on a login node, store large caches in `$SCRATCH`, and submit training via `sbatch`.
@@ -149,69 +212,6 @@ Override `#SBATCH` defaults on the command line as needed:
 If a job hits `TIMEOUT`, resubmit the exact same `sbatch` command: `run.py` automatically resumes from `checkpoints/last.pt`. Finished runs with `results.json` are skipped cleanly.
 
 *(Optional JupyterHub workflow: after running `slurm/setup.sh`, restart your JupyterHub server and select the **Python (moe)** kernel.)*
-
----
-
-## Local Setup, Demos & Tests
-
-Target **Python 3.11+**. Two separate dependency files are maintained so local and SLURM cluster setups stay independent:
-- **`requirements.txt`**: minimal dependencies to run models, demos, evaluation, and analysis notebooks locally (`pip install -r requirements.txt`).
-- **`slurm/requirements-cluster.txt`**: Alliance/SLURM offline wheelhouse dependencies used by `slurm/setup.sh` (`triton` included; `pyarrow` comes from `module load arrow`).
-
-### 1. Install local dependencies
-
-```bash
-git clone https://github.com/KetuLabs/MoE-Experiments.git
-cd MoE-Experiments
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-pip install ipykernel jupyterlab               # needed if running notebooks locally
-```
-
-*(Or, if you use `uv` on Python 3.14+: `uv sync` from `pyproject.toml` / `uv.lock`.)*
-
-Optional extras depending on what you run:
-- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `notebooks/analysis/AnalyzeExperts.ipynb`)
-- `python -m moe.data TinyStories-train TinyStories-valid` (needed for `BuildMoE.ipynb` training, `DesignChoices.ipynb` output-scale cell, and `AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
-
-### 2. Run the demos & notebooks
-
-Launch Jupyter from the repo root (all notebooks automatically detect and `chdir` to the repo root):
-
-```bash
-jupyter lab
-```
-
-- **Walkthrough demos (`notebooks/demo/`):**
-  - `BuildMoE.ipynb`: Inspect `TinyStories-1M`, verify sparse vs. dense MoE parity (`Mixture` / `check_mixture`), replace MLPs with MoE layers, and train/evaluate locally on CPU, MPS, or CUDA.
-  - `TinyStories.ipynb`: Standalone Hugging Face + pure-PyTorch GPT-Neo walkthrough.
-  - `TrainDomains.ipynb`: Train domain-specific and 5-corpus mixed MoEs (requires a CUDA GPU with Triton).
-- **Results & analysis (`notebooks/analysis/`):** `MoEvsDense.ipynb`, `DesignChoices.ipynb`, `ExpertDynamics.ipynb`, `InferenceSpeed.ipynb`, and `AnalyzeExperts.ipynb`.
-
-**Quick CLI demo (local training & scoring):**
-
-```bash
-python run.py --config configs/dense_pt/dense_s0.json      # train/eval a config on CPU, MPS, or CUDA
-python -m moe.score checkpoints/tinystories_moe.pt         # score a saved demo checkpoint
-python -m moe.score hf:roneneldan/TinyStories-1M           # score the dense HF baseline
-python -m moe.collect runs                                 # rebuild runs/runs.csv & runs/runs_by_config.csv
-```
-
-Each `run.py` experiment writes `config.json`, `provenance.json`, `metrics.csv`, `steps.csv`, `probes.json`, and `results.json` to `runs/<run_name>/`.
-
-### 3. Run tests
-
-Offline CPU tests:
-
-```bash
-python -m unittest tests.test_runner tests.test_prepare tests.test_probes
-```
-
-CUDA parity & kernel tests on a GPU node:
-
-```bash
-python -m unittest tests.test_runner_cuda tests.test_kernels tests.test_packed_balance
-```
 
 ---
 
