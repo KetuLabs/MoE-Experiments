@@ -4,7 +4,7 @@ Replacing dense feed-forward networks (FFNs) in compact GPT-Neo language models 
 
 This repository supports:
 1. **Controlled comparison runs (`run.py` + `configs/`)** on Compute Canada (Alliance) clusters via SLURM: expert partitioning ($E$), top-$k$ routing sparsity, auxiliary load-balancing ($\alpha_{\mathrm{lb}}$), layer-wise expert placement, width/capacity scaling ($h = 64, 128, 256$), and multi-domain evaluation.
-2. **Analysis notebooks (`*.ipynb`)** for summarizing run results, routing dynamics, inference speed, and token/layer-level expert specialization.
+2. **Analysis notebooks (`notebooks/*.ipynb`)** for summarizing run results, routing dynamics, inference speed, and token/layer-level expert specialization.
 
 ---
 
@@ -53,12 +53,13 @@ This repository supports:
 │   ├── train.py, fast_train.py, packed_train.py       # Notebook trainers
 │   └── kernels/              # Optional CUDA/Triton kernels (kept for 10 GB slice speedups)
 │
-├── 00.BestModelDemo.ipynb    # Interactive showcase of the best h = 64, alpha = 0.1 MoE
-├── 01.MoEvsDense.ipynb       # Analysis 1: MoE vs. size- and compute-matched dense
-├── 02.DesignChoices.ipynb    # Analysis 2: top-k, expert count, balancing, placement
-├── 03.ExpertDynamics.ipynb   # Analysis 3: routing lifecycle, collapse, dead experts
-├── 04.AnalyzeExperts.ipynb   # Analysis 4: token/POS specialization & knockouts
-├── 05.InferenceSpeed.ipynb   # Analysis 5: inference throughput & latency breakdown
+├── notebooks/                # Demo & analysis notebooks (numbered reading order)
+│   ├── 00.BestModelDemo.ipynb    # Interactive showcase of the best h = 64, alpha = 0.1 MoE
+│   ├── 01.MoEvsDense.ipynb       # Analysis 1: MoE vs. size- and compute-matched dense
+│   ├── 02.DesignChoices.ipynb    # Analysis 2: top-k, expert count, balancing, placement
+│   ├── 03.ExpertDynamics.ipynb   # Analysis 3: routing lifecycle, collapse, dead experts
+│   ├── 04.AnalyzeExperts.ipynb   # Analysis 4: token/POS specialization & knockouts
+│   └── 05.InferenceSpeed.ipynb   # Analysis 5: inference throughput & latency breakdown
 ├── checkpoints/              # Saved notebook checkpoints (*.pt)
 ├── runs/                     # Completed experiment outputs & summary CSVs (runs/runs.csv)
 ├── figures/, inference/      # Exported architecture diagrams and timing CSVs
@@ -86,24 +87,24 @@ pip install ipykernel jupyterlab               # needed if running notebooks loc
 *(Or, if you use `uv` on Python 3.14+: `uv sync` from `pyproject.toml` / `uv.lock`.)*
 
 Optional extras depending on what you run:
-- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `04.AnalyzeExperts.ipynb` and optional word-type plots in `00.BestModelDemo.ipynb`)
-- `python -m moe.data TinyStories-train TinyStories-valid` (needed for the `02.DesignChoices.ipynb` output-scale cell and `04.AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
+- `pip install spacy && python -m spacy download en_core_web_sm` (needed only for `notebooks/04.AnalyzeExperts.ipynb` and optional word-type plots in `notebooks/00.BestModelDemo.ipynb`)
+- `python -m moe.data TinyStories-train TinyStories-valid` (needed for the `notebooks/02.DesignChoices.ipynb` output-scale cell and `notebooks/04.AnalyzeExperts.ipynb`; run `python -m moe.data` with no args to fetch all 5 corpora)
 
 ### 2. Run the demo & analysis notebooks
 
-Launch Jupyter from the repo root:
+Launch Jupyter from the repo root (each notebook automatically switches to the repo root):
 
 ```bash
 jupyter lab
 ```
 
-- **Demo:** [`00.BestModelDemo.ipynb`](00.BestModelDemo.ipynb) — quick showcase of our best `h = 64, alpha = 0.1` MoE (`[4, 4, 4, 8, 8, 4, 4, 4]`): story generation, layerwise expert activation stats, and token specialization.
+- **Demo:** [`notebooks/00.BestModelDemo.ipynb`](notebooks/00.BestModelDemo.ipynb) — quick showcase of our best `h = 64, alpha = 0.1` MoE (`[4, 4, 4, 8, 8, 4, 4, 4]`): story generation, layerwise expert activation stats, and token specialization.
 - **Analysis sequence (1 → 5):**
-  1. [`01.MoEvsDense.ipynb`](01.MoEvsDense.ipynb) — MoE vs. size-matched and compute-matched dense models.
-  2. [`02.DesignChoices.ipynb`](02.DesignChoices.ipynb) — experts per token, expert count, load balancing, and layer placement.
-  3. [`03.ExpertDynamics.ipynb`](03.ExpertDynamics.ipynb) — routing lifecycle, collapse, recovery, and dead experts during training.
-  4. [`04.AnalyzeExperts.ipynb`](04.AnalyzeExperts.ipynb) — token/word-type specialization, cross-domain shifts, and knockout ablations.
-  5. [`05.InferenceSpeed.ipynb`](05.InferenceSpeed.ipynb) — scoring and generation throughput plus per-component latency breakdown.
+  1. [`notebooks/01.MoEvsDense.ipynb`](notebooks/01.MoEvsDense.ipynb) — MoE vs. size-matched and compute-matched dense models.
+  2. [`notebooks/02.DesignChoices.ipynb`](notebooks/02.DesignChoices.ipynb) — experts per token, expert count, load balancing, and layer placement.
+  3. [`notebooks/03.ExpertDynamics.ipynb`](notebooks/03.ExpertDynamics.ipynb) — routing lifecycle, collapse, recovery, and dead experts during training.
+  4. [`notebooks/04.AnalyzeExperts.ipynb`](notebooks/04.AnalyzeExperts.ipynb) — token/word-type specialization, cross-domain shifts, and knockout ablations.
+  5. [`notebooks/05.InferenceSpeed.ipynb`](notebooks/05.InferenceSpeed.ipynb) — scoring and generation throughput plus per-component latency breakdown.
 
 **Quick CLI demo (local training & scoring):**
 

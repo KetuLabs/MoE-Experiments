@@ -10,6 +10,6 @@ matplotlib
 tqdm
 python-dotenv
 
-# Optional (needed for 04.AnalyzeExperts.ipynb / running Jupyter locally):
+# Optional (needed for notebooks/04.AnalyzeExperts.ipynb / running Jupyter locally):
 # spacy
 # ipykernel
