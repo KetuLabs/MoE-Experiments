@@ -18,4 +18,4 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 source cluster_env.sh
 
-python -u run.py --config "${1:-configs/smoke.json}" --tokenize
+python -u run.py --config "${1:-configs/dense_pt/dense_s0.json}" --tokenize

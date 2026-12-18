@@ -67,7 +67,7 @@ GROUPS = {
     "layouts": ("runs", "varying_experts", None),
 }
 # The pretrained TinyStories-1M fine-tuned with the same recipe as the pt_moe runs (only its runs folder differs).
-PT_DENSE = "runs_v2_full_width_experts/pt_dense_lr0.001_bs64_n320000_s0"
+PT_DENSE = "runs/pt_dense_lr0.001_bs64_n320000_s0"
 # A second seed of one model, to check that the seed (the learned routing) does not change speed.
 SEED_CHECK = "runs/moe_8-8-8-8-8-8-8-8_k2_lr0.001_bs64_n320000_d128_s1"
 

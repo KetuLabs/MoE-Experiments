@@ -57,19 +57,19 @@ class Sizes(Tiny):
             self.assertEqual(mixture.experts[0].network[0].out_features, 40)
         default = build_model(self.config(hidden_size=32))
         mixture = next(m for m in default.modules() if isinstance(m, Mixture))
-        self.assertEqual(mixture.experts[0].network[0].out_features, 64)       # 2 x hidden by default
+        self.assertEqual(mixture.experts[0].network[0].out_features, 32)       # 4h / E partitioned by default
 
     def test_matched_models_match(self):
-        """Dense-small has the MoE's active size, dense-large its total size (up to the router)."""
+        """dense_active matches MoE active FFN compute; dense_full matches total MoE FFN size (up to router/biases)."""
         h, experts = 32, 4
         moe = parameter_counts(build_model(self.config(hidden_size=h, num_experts_per_layer=[experts] * 2, top_k=2)))
-        small = parameter_counts(build_model(self.config(hidden_size=h, num_experts_per_layer=None)))
-        large = parameter_counts(build_model(self.config(hidden_size=h, num_experts_per_layer=None,
-                                                         mlp_width=experts * 2 * h)))
+        small = parameter_counts(build_model(self.config(hidden_size=h, num_experts_per_layer=None,
+                                                         mlp_width=2 * h)))
+        large = parameter_counts(build_model(self.config(hidden_size=h, num_experts_per_layer=None)))
         router = 2 * (h * experts + experts)                                     # gate weights + biases, 2 layers
         biases = 2 * (experts - 1) * h                                           # each expert has its own output bias
         self.assertEqual(moe["non_embedding"] - large["non_embedding"], router + biases)
-        # Two experts of width 2h do the dense 4h feed-forward's work, plus the router and one extra bias.
+        # Partitioned experts (4h / E = h): top_k=2 activates 2h per layer, plus router and (k - 1) extra biases.
         self.assertEqual(moe["non_embedding_active"] - small["non_embedding_active"], router + 2 * h)
 
     def test_validation(self):
@@ -92,7 +92,7 @@ class Sizes(Tiny):
             {"num_experts_per_layer": [8] * 8}, {"num_experts_per_layer": [8] * 8, "expert_width": 64})}
         self.assertEqual(len(names), 5)
         self.assertEqual(RunConfig(**base, hidden_size=128, mlp_width=2048).run_name(), "dense_lr0.001_d128_mlp2048_s0")
-        RunConfig.load("configs/pretrained/dense.json")                         # old configs still load
+        RunConfig.load("configs/dense_pt/dense_s0.json")
 
 
 class Items(unittest.TestCase):
